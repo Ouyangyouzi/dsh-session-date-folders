@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Session date folders",
+    "description": "Gives each Session its own folder in the workspace the first time it writes a file, named by a date-time stamp or the Session title (configurable), and keeps that Session's file output there. Sessions that never write a file create no folder.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,12 @@
+# deps
+node_modules/
+
+# local backups / build junk
+.plugin-backups/
+*.log
+*.tmp
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini

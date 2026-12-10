@@ -1,0 +1,474 @@
+/**
+ * @local/dsh-session-date-folders
+ *
+ * 给每个会话一个专属文件夹，并把该会话生成的文件收进去。
+ *
+ * 两种机制配合，覆盖“相对路径写入”和“绝对路径 / shell 写入”两类情况：
+ *
+ * 1) 首次用内置 write/edit/apply_patch 写文件时：在会话原本的工作区根目录下
+ *    创建 `<工作区>/<名字>/`，把会话的工作目录切到它，并让这一次调用重试，于是
+ *    后续相对路径写入都落在该文件夹里。
+ *
+ * 2) 每个回合结束时（agent/turn-stopping）：扫描工作区根目录（仅顶层文件），
+ *    把本会话期间新产生、且落在文件夹之外的“产物类”文件（图片/视频/音频/
+ *    文档等）移动到会话文件夹里。
+ *
+ * 为什么需要第 2 种：很多生成类工具（无界画布导出、ffmpeg、脚本）会用绝对
+ * 路径或 `pwsh Copy-Item $ws\...` 直接把文件写到工作区根目录。`tools/pre-execute`
+ * 只能 allow/deny，不能改写参数；工作目录的切换也管不到绝对路径。只有在回合
+ * 结束时按“文件系统事实”回收，才能真正把它们收回文件夹。放在回合结束而不是
+ * 每步之后，是为了让同一个回合内的预览 / present 仍能读到原路径。
+ *
+ * 文件夹命名可配置：日期时间戳（默认）或会话标题；标题为空时退回日期戳。
+ */
+
+import { mkdir, readdir, stat, rename, copyFile, unlink } from 'node:fs/promises'
+import { resolve as resolvePath, dirname, join, basename, extname } from 'node:path'
+import { createRequire } from 'node:module'
+
+/**
+ * 从运行中的 DSH 安装里解析 schemastery。bundle 是从工作区 link 过来的，
+ * 直接 import 解析不到；schemastery 在 DSH CLI 包的 node_modules 里。尝试多个
+ * 锚点，因为不同启动方式环境不同。都失败时 Config 为 undefined，插件仍按
+ * 原始 config.naming 以 date 默认工作。
+ */
+function loadSchemastery() {
+  const anchors = []
+  if (process.env.DSH_INSTALL_DIR) anchors.push(join(process.env.DSH_INSTALL_DIR, 'package.json'))
+  try {
+    anchors.push(join(dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
+  } catch {}
+  for (const anchor of anchors) {
+    try {
+      const mod = createRequire(anchor)('@deepseek-ai/schemastery')
+      const z = mod.default ?? mod
+      if (z && typeof z.object === 'function') return z
+    } catch {}
+  }
+  return undefined
+}
+
+const z = loadSchemastery()
+
+/** 内置的“写文件”工具：用工作目录切换 + 重试来归位。 */
+const FILE_WRITING_TOOLS = new Set(['write', 'edit', 'apply_patch'])
+
+/**
+ * 回收时认可的“产物类”扩展名。只收这些，绝不碰代码 / 配置（.js/.ts/.json…），
+ * 以免把正在开发的项目文件搬走。
+ */
+const OUTPUT_EXTENSIONS = new Set([
+  // 图片
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tif', '.tiff', '.avif', '.svg', '.ico',
+  // 视频
+  '.mp4', '.webm', '.mov', '.mkv', '.avi', '.m4v',
+  // 音频
+  '.mp3', '.wav', '.flac', '.ogg', '.m4a', '.aac',
+  // 文档 / 字幕 / 压缩
+  '.pdf', '.docx', '.doc', '.pptx', '.ppt', '.xlsx', '.xls', '.csv',
+  '.srt', '.ass', '.vtt', '.zip',
+  // 3D
+  '.glb', '.gltf', '.obj', '.ply', '.stl', '.fbx',
+])
+
+export const inject = ['tools', 'workingDirectory']
+
+/** 本地时间戳，例如 2026-11-25-19-37-04。 */
+function stamp(date) {
+  const p = (n) => String(n).padStart(2, '0')
+  return (
+    `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}` +
+    `-${p(date.getHours())}-${p(date.getMinutes())}-${p(date.getSeconds())}`
+  )
+}
+
+/**
+ * 把会话标题变成一个安全的目录名：去掉路径分隔符与 Windows 禁用字符、去掉首尾
+ * 点和空格、限制长度。无可用内容时返回 ''。
+ */
+export function sanitizeFolderName(title) {
+  if (typeof title !== 'string') return ''
+  let name = title
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[<>:"/\\|?*]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+  if (name.length > 80) name = name.slice(0, 80).replace(/[.\s]+$/g, '')
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name)) name = name + '_'
+  return name
+}
+
+/** 按配置的命名方式得到基础文件夹名；退回日期戳。 */
+export function baseName(naming, ctx, session) {
+  if (naming === 'title') {
+    try {
+      const titleService = ctx.get('sessionTitle')
+      const snapshot = titleService?.get?.(session)
+      const safe = sanitizeFolderName(snapshot?.title)
+      if (safe.length > 0) return safe
+    } catch {
+      // 退回日期戳
+    }
+  }
+  return stamp(new Date())
+}
+
+/** 如果 parent/base 已存在，追加 -2、-3… 返回一个尚不存在的路径（不创建）。 */
+async function uniquePath(parent, base) {
+  let candidate = resolvePath(parent, base)
+  for (let i = 2; ; i++) {
+    try {
+      await stat(candidate)
+      candidate = resolvePath(parent, `${base}-${i}`)
+    } catch {
+      return candidate
+    }
+  }
+}
+
+/** 在 parent 下创建目录（若 base 已存在则加 -2、-3…），返回最终路径。 */
+async function uniqueFolder(parent, base) {
+  const candidate = await uniquePath(parent, base)
+  await mkdir(candidate)
+  return candidate
+}
+
+/** 返回一个 parent 下尚不存在的路径（追加 -2、-3…），不创建。 */
+async function pathIfFree(parent, base) {
+  let candidate = resolvePath(parent, base)
+  for (let i = 2; ; i++) {
+    try {
+      await stat(candidate)
+      candidate = resolvePath(parent, `${base}-${i}`)
+    } catch {
+      return candidate
+    }
+  }
+}
+
+/** 提取文件夹名的日期前缀，例如 `2026-12-10-13-21-28` 或 `2026-12-10`。没有则返回 ''。 */
+function datePrefixOf(name) {
+  const m = /^(\d{4}-\d{2}-\d{2}(?:-\d{2}-\d{2}-\d{2})?)/.exec(String(name || ''))
+  return m ? m[1] : ''
+}
+
+/**
+ * 把一个文件夹名拆成「日期」和「文字名字」两部分，兼容两种顺序：
+ *   日期在前 `2026-12-10-13-21-28-红木香` / 文字在前 `红木香-2026-12-10-13-21-28`
+ * 返回 { prefix, namePart }；识别不到日期时 prefix 为 ''、namePart 即整个名字。
+ */
+function parseFolderName(raw) {
+  const name = String(raw || '')
+  const DATE = '(\\d{4}-\\d{2}-\\d{2}(?:-\\d{2}-\\d{2}-\\d{2})?)'
+  let m = new RegExp('^' + DATE + '[-_\\s]?(.*)$').exec(name)
+  if (m) return { prefix: m[1], namePart: (m[2] || '').replace(/^[-_\s]+|[-_\s]+$/g, '') }
+  m = new RegExp('^(.*?)[-_\\s]?' + DATE + '$').exec(name)
+  if (m) return { prefix: m[2], namePart: (m[1] || '').replace(/^[-_\s]+|[-_\s]+$/g, '') }
+  return { prefix: '', namePart: name }
+}
+
+/** 用「名字 + 日期」拼出文件夹名（日期在后）；任一部分为空时优雅退化。 */
+function composeFolderName(namePart, prefix) {
+  const safe = sanitizeFolderName(String(namePart || ''))
+  if (safe && prefix) return `${safe}-${prefix}`
+  if (safe) return safe
+  return prefix || ''
+}
+
+/**
+ * 把 source 放进 folder：move=true 移动，false 复制。名字冲突时加 -1/-2…
+ * 返回目标路径，或在无法放置时返回 null。
+ */
+async function placeFile(folder, source, move) {
+  const original = basename(source)
+  const ext = extname(original)
+  const stem = ext === '' ? original : original.slice(0, original.length - ext.length) || 'file'
+  for (let i = 1; i < 10_000; i++) {
+    const name = i === 1 ? original : `${stem}-${i}${ext}`
+    const target = join(folder, name)
+    try {
+      await stat(target)
+      continue // 已存在，换下一个名字
+    } catch {
+      // 目标不存在，可放入
+    }
+    if (move) {
+      try {
+        await rename(source, target)
+      } catch (error) {
+        if (error && error.code === 'EXDEV') {
+          await copyFile(source, target)
+          await unlink(source)
+        } else {
+          throw error
+        }
+      }
+    } else {
+      await copyFile(source, target)
+    }
+    return target
+  }
+  return null
+}
+
+/** 插件设置（可在设置页 / 插件页修改）。 */
+export const Config = z
+  ? z.object({
+      naming: z
+        .union([z.const('date'), z.const('title')])
+        .default('date')
+        .description('How to name each Session folder: a date-time stamp, or the Session title.'),
+      strategy: z
+        .union([z.const('move'), z.const('copy')])
+        .default('move')
+        .description('Move generated files into the folder (move) or keep a copy (copy).'),
+      sweepRoot: z
+        .boolean()
+        .default(true)
+        .description('On turn end, move newly generated media/document files from the workspace root into the Session folder.'),
+    })
+  : undefined
+
+export function apply(ctx, config) {
+  const naming = (config && config.naming) === 'title' ? 'title' : 'date'
+  const strategy = (config && config.strategy) === 'copy' ? 'copy' : 'move'
+  const sweepRoot = config == null || config.sweepRoot !== false
+
+  // 本进程内已重定向的会话（真正的持久事实是 workspace-root/change 事件；
+  // 这里只为关闭同一回合内并发写文件的竞态）。
+  const redirected = new WeakSet()
+  // 每个会话已回收的源路径，避免重复处理。
+  const swept = new WeakMap()
+
+  ctx.logger?.info?.(`session-date-folders: plugin activated (naming=${naming}, strategy=${strategy})`)
+
+  /** 会话的原始工作区根目录（header.cwd），没有则 null。 */
+  function originalRoot(session) {
+    const cwd = session?.header?.cwd
+    return typeof cwd === 'string' && cwd !== '' ? cwd : null
+  }
+
+  /** 是否子会话（不单独建文件夹）。 */
+  function isSubagent(session) {
+    const header = session?.header || {}
+    return header.origin === 'subagent' || header.parentSession || Number(header.delegationDepth ?? 0) > 0
+  }
+
+  /**
+   * 确保会话已有文件夹并返回它；没有则创建并把工作目录切进去。没有原始根目录或
+   * 出错时返回 null。已被切到别处（本插件文件夹或 worktree）则沿用当前目录。
+   */
+  async function ensureFolder(agent, session) {
+    const root = originalRoot(session)
+    if (!root) return null
+    const current = ctx.workingDirectory.get(session)
+    if (current && resolvePath(current) !== resolvePath(root)) return current
+
+    const folder = await uniqueFolder(root, baseName(naming, ctx, session))
+    await ctx.workingDirectory.set(agent, folder)
+    redirected.add(session)
+    ctx.logger?.info?.(`session-date-folders: Session ${String(session.id)} now writes in ${folder}`)
+    return folder
+  }
+
+  /**
+   * 回合结束回收：把工作区根目录顶层、本会话期间新产生的“产物类”文件放进会话
+   * 文件夹。只扫顶层文件、不递归，绝不碰代码/配置，也不碰别的会话子目录。
+   */
+  async function sweepOutputs(agent, session) {
+    if (!sweepRoot) return
+    const root = originalRoot(session)
+    if (!root) return
+
+    const created = Number(session?.header?.createdAt) || 0
+    const floor = created > 0 ? created - 5000 : 0 // 容忍一点时钟误差，同时排除历史旧文件
+
+    let done = swept.get(session)
+    if (!done) { done = new Set(); swept.set(session, done) }
+
+    // 先扫描工作区根目录顶层，挑出候选产物（不递归、只认产物扩展名、只认本会话新文件）。
+    let entries
+    try {
+      entries = await readdir(root, { withFileTypes: true })
+    } catch {
+      return
+    }
+    const candidates = []
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      const name = entry.name
+      const ext = extname(name).toLowerCase()
+      if (!OUTPUT_EXTENSIONS.has(ext)) continue
+      const source = join(root, name)
+      if (done.has(source)) continue
+      let info
+      try {
+        info = await stat(source)
+      } catch {
+        continue
+      }
+      if (!info.isFile()) continue
+      if (floor > 0 && info.mtimeMs < floor) continue // 会话之前的旧文件不动
+      candidates.push(source)
+    }
+
+    // 没有任何候选：不创建文件夹（“从未产出文件的会话不建空目录”）。
+    if (candidates.length === 0) return
+
+    // 有候选才确保文件夹存在（没有就建并把工作目录切进去）。
+    const folder = await ensureFolder(agent, session)
+    if (!folder) return
+    if (resolvePath(folder) === resolvePath(root)) return
+
+    let moved = 0
+    for (const source of candidates) {
+      try {
+        const target = await placeFile(folder, source, strategy === 'move')
+        if (target) { done.add(source); moved++ }
+      } catch (error) {
+        ctx.logger?.warn?.(`session-date-folders: 回收 ${basename(source)} 失败：${String(error && error.message ? error.message : error)}`)
+      }
+    }
+    if (moved > 0) {
+      ctx.logger?.info?.(`session-date-folders: Session ${String(session.id)} 回收了 ${moved} 个产物到 ${folder}`)
+    }
+  }
+
+  /**
+   * 定位会话当前文件夹：只对“已打开（有活 agent）且已有文件夹”的会话有效。
+   * 这样重命名后能同步更新持久化的工作目录（workspace-root/change）。
+   */
+  function locateSessionFolder(sessionId) {
+    let agents
+    try { agents = ctx.get('agents') } catch { agents = undefined }
+    const agent = agents && typeof agents.get === 'function' ? agents.get(String(sessionId)) : undefined
+    if (!agent || !agent.session) return { ok: false, error: '请先打开这个会话，再重命名它的文件夹。' }
+    const session = agent.session
+    const root = originalRoot(session)
+    const folder = ctx.workingDirectory.get(session)
+    if (!root || !folder || resolvePath(folder) === resolvePath(root)) {
+      return { ok: false, error: '这个会话还没有生成文件夹。' }
+    }
+    return { ok: true, agent, session, folder }
+  }
+
+  /** 返回当前文件夹信息，供客户端预填输入框：{ folder, datePrefix, namePart }。 */
+  function folderInfo(sessionId) {
+    const located = locateSessionFolder(sessionId)
+    if (located.ok === false) return located
+    const current = basename(located.folder)
+    const parsed = parseFolderName(current)
+    return { ok: true, folder: current, datePrefix: parsed.prefix, namePart: parsed.namePart }
+  }
+
+  /**
+   * 重命名会话当前文件夹：名字在前、日期在后（日期保留不变）。
+   * 仅对“已打开且已有文件夹”的会话生效。
+   */
+  async function renameSessionFolder(sessionId, rawName) {
+    const located = locateSessionFolder(sessionId)
+    if (located.ok === false) return located
+    const { agent, session, folder } = located
+    const current = basename(folder)
+    const parsed = parseFolderName(current)
+    const nextBase = composeFolderName(rawName, parsed.prefix)
+    if (!nextBase) return { ok: false, error: '名字不能为空。' }
+    if (nextBase === current) return { ok: true, folder, unchanged: true }
+    const parent = dirname(folder)
+    const target = await pathIfFree(parent, nextBase)
+    await rename(folder, target)
+    await ctx.workingDirectory.set(agent, target)
+    ctx.logger?.info?.(`session-date-folders: 会话 ${String(session.id)} 文件夹改名为 ${target}`)
+    return { ok: true, folder: target, name: basename(target) }
+  }
+
+  // ── 0) HTTP 接口：客户端右键菜单「重命名文件夹」调用它 ─────────────────────
+  ctx.inject(['webServer'], (scope) => {
+    const sendJson = (res, status, payload) => {
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify(payload))
+    }
+    const readBody = (req) => new Promise((resolve) => {
+      const chunks = []
+      let size = 0
+      req.on('data', (c) => {
+        const buf = Buffer.isBuffer(c) ? c : Buffer.from(String(c))
+        size += buf.length
+        if (size > 1_000_000) { resolve(''); try { req.destroy() } catch {} return }
+        chunks.push(buf)
+      })
+      req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+      req.on('error', () => resolve(''))
+    })
+    scope.effect(() => scope.webServer.register({
+      kind: 'exact',
+      path: '/session-date-folders/api',
+      auth: 'anonymous',
+      handler: async (req, res) => {
+        try {
+          if (String(req.method || 'POST').toUpperCase() !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
+          if (String(req.headers['x-dsh-plugin'] || '') !== 'session-date-folders') { sendJson(res, 403, { ok: false, error: 'missing plugin header' }); return }
+          const body = JSON.parse((await readBody(req)) || '{}')
+          let result
+          if (body.op === 'info') result = folderInfo(body.sessionId)
+          else if (body.op === 'rename') result = await renameSessionFolder(body.sessionId, body.name)
+          else { sendJson(res, 400, { ok: false, error: 'unknown op' }); return }
+          sendJson(res, result.ok === false ? 400 : 200, result)
+        } catch (error) {
+          sendJson(res, 500, { ok: false, error: String(error && error.message ? error.message : error) })
+        }
+      },
+    }), 'session-date-folders: rename api route')
+  })
+
+  // ── 1) 首次内置写文件：切换到会话文件夹并让本次调用重试 ──────────────────
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    try {
+      const name = exec.name
+      const agent = exec.agent
+      if (!agent || !FILE_WRITING_TOOLS.has(name)) return next()
+
+      const session = agent.session
+      if (!session) return next()
+      if (redirected.has(session)) return next()
+
+      const root = originalRoot(session)
+      const current = ctx.workingDirectory.get(session)
+      // 已被切到别处（例如恢复的会话、或已被本插件切过）——不再新建第二个文件夹。
+      if (root === null || (current && resolvePath(current) !== resolvePath(root))) {
+        redirected.add(session)
+        return next()
+      }
+
+      const folder = await uniqueFolder(root, baseName(naming, ctx, session))
+      await ctx.workingDirectory.set(agent, folder)
+      redirected.add(session)
+
+      ctx.logger?.info?.(`session-date-folders: Session ${String(session.id)} now writes in ${folder}`)
+      return {
+        kind: 'deny',
+        reason:
+          `This Session's files belong in ${JSON.stringify(folder)}, which is now its working directory. ` +
+          `Retry the ${name} call with the same relative file path (or an absolute path inside that folder) ` +
+          `so the file is created there.`,
+      }
+    } catch (error) {
+      ctx.logger?.warn?.(`session-date-folders: ${String(error && error.message ? error.message : error)}`)
+      return next()
+    }
+  }, { prepend: true })
+
+  // ── 2) 回合结束：把绝对路径 / shell 写进根目录的产物收回会话文件夹 ─────────
+  ctx.on('agent/turn-stopping', async (payload) => {
+    try {
+      const agent = payload && payload.agent
+      const session = agent && agent.session
+      if (!agent || !session) return
+      if (isSubagent(session)) return // 子会话不单独建文件夹
+      await sweepOutputs(agent, session)
+    } catch (error) {
+      ctx.logger?.warn?.(`session-date-folders: 回合结束回收失败：${String(error && error.message ? error.message : error)}`)
+    }
+  })
+}

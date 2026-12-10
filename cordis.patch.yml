@@ -1,0 +1,4 @@
+- insert:
+    - id: session-date-folders
+      name: '@local/dsh-session-date-folders'
+      config: {}
