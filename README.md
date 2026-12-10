@@ -1,63 +1,51 @@
-# Session Date Folders — DeepSeek Harness plugin
+# 会话日期文件夹 · Session Date Folders
 
-**English** | [简体中文](README.zh-CN.md)
+**简体中文** | [English](README.en.md)
 
-Give every DeepSeek Harness (DSH) session its own dated folder, and automatically
-collect the files the session generates into that folder.
+一个 DeepSeek Harness（DSH）插件：给每个会话一个专属的日期文件夹，并自动把该会话生成的文件收进这个文件夹。
 
-## Features
+## 功能
 
-- **One folder per session** — on the session's first file write, the plugin
-  creates a folder in the workspace and moves the session's working directory
-  into it, so later relative writes land there.
-- **Turn-end sweep** — at the end of each turn it moves the session's freshly
-  generated media/document files (images, video, audio, `.pdf`, `.docx`, …) from
-  the workspace root into the session folder. This also catches files written via
-  **absolute paths** or `pwsh`/scripts, which a working-directory switch alone
-  cannot redirect.
-- **Settings UI** — switch the auto-naming mode (**by date** / **by title**) from
-  the Settings page, the plugin page, or a small card under the composer.
-- **Right-click rename (submenu)** — right-click a session → **Rename folder**:
-  - **Use session title** → `title-date`
-  - **Custom name…** (dialog input, with a "use session title" shortcut) → `name-date`
-  - **Remove title (date only)** → `date`
-  The date always stays after the name.
+- **每个会话一个文件夹** —— 会话第一次写文件时，在会话工作区里创建文件夹并把工作目录切进去，之后相对路径的写入都落在里面。
+- **回合结束自动归集** —— 每个回合结束时，把工作区根目录里本会话新生成的图片/视频/音频/文档等产物移动进会话文件夹。用**绝对路径**或 `pwsh`/脚本写出的文件也能被收回来（单靠切换工作目录管不到它们）。
+- **可视化设置** —— 在「设置 → 会话文件夹」页、插件页、以及聊天框下方小卡片里，切换自动命名方式（**按日期** / **按标题**）。
+- **右键重命名（二级菜单）** —— 右键某个会话 →「**重命名文件夹**」：
+  - **用会话标题命名** → `标题-日期`
+  - **自定义命名…**（弹窗输入，可一键填入标题）→ `名字-日期`
+  - **取消标题命名（只保留日期）** → `日期`
+  日期始终保留在名字后面。
 
-## Naming
+## 命名规则
 
-- `naming = date` (default): folder = a date-time stamp, e.g. `2026-12-10-13-21-28`.
-- `naming = title`: the session title at creation time; an empty title falls back to the date.
-- After a right-click rename the name is always `name-date`, e.g. `red-rose-ad-2026-12-10-13-21-28`.
-- Windows-forbidden characters are replaced; duplicate names get `-2`, `-3`.
+- `naming = date`（默认）：文件夹 = 日期时间戳，例如 `2026-12-10-13-21-28`。
+- `naming = title`：创建时用会话标题，空标题退回日期。
+- 右键重命名后统一形如 `名字-日期`，例如 `红木香广告-2026-12-10-13-21-28`。
+- Windows 非法字符会被替换；同名自动加 `-2`、`-3`。
 
-## Install
+## 安装
 
-In the DSH desktop app, use the plugin manager's "install from local directory"
-pointed at this repo, or link it in the profile:
+在 DSH 桌面版的插件管理里用「安装本地目录」指向本仓库，或在 profile 里用本地链接：
 
 ```yaml
 # profile package.json
-"@local/dsh-session-date-folders": "link:<path-to-this-repo>"
+"@local/dsh-session-date-folders": "link:<此仓库路径>"
 ```
 
-`cordis.patch.yml` inserts the plugin row into the composition.
+`cordis.patch.yml` 会把插件那一行插入组合。
 
-## Config
+## 配置
 
-| key | default | meaning |
+| 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `naming` | `date` | auto-folder naming: `date` / `title` |
-| `strategy` | `move` | collect outputs by moving (`move`) or copying (`copy`) |
-| `sweepRoot` | `true` | move new root-level outputs into the folder at turn end |
+| `naming` | `date` | 自动建文件夹的命名方式：`date` / `title` |
+| `strategy` | `move` | 归集产物用移动(`move`)还是复制(`copy`) |
+| `sweepRoot` | `true` | 回合结束是否把根目录新产物收进会话文件夹 |
 
-## Limits
+## 已知限制
 
-- The right-click "Rename folder" only works for an **open** session (a live
-  agent) that already has a folder, because renaming must also update the
-  session's persisted working directory.
-- The turn-end sweep only scans the workspace **top level** and only
-  media/document extensions; it never touches code or config.
+- 「右键重命名文件夹」仅对**已打开**（有活 agent）且已有文件夹的会话生效，因为改名要同步更新会话持久化的工作目录。
+- 回合结束归集只扫工作区**顶层**文件、只认产物类扩展名（图片/视频/音频/文档等），不碰代码与配置。
 
-## License
+## 许可
 
 MIT

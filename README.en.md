@@ -1,0 +1,63 @@
+# Session Date Folders — DeepSeek Harness plugin
+
+[简体中文](README.md) | **English**
+
+Give every DeepSeek Harness (DSH) session its own dated folder, and automatically
+collect the files the session generates into that folder.
+
+## Features
+
+- **One folder per session** — on the session's first file write, the plugin
+  creates a folder in the workspace and moves the session's working directory
+  into it, so later relative writes land there.
+- **Turn-end sweep** — at the end of each turn it moves the session's freshly
+  generated media/document files (images, video, audio, `.pdf`, `.docx`, …) from
+  the workspace root into the session folder. This also catches files written via
+  **absolute paths** or `pwsh`/scripts, which a working-directory switch alone
+  cannot redirect.
+- **Settings UI** — switch the auto-naming mode (**by date** / **by title**) from
+  the Settings page, the plugin page, or a small card under the composer.
+- **Right-click rename (submenu)** — right-click a session → **Rename folder**:
+  - **Use session title** → `title-date`
+  - **Custom name…** (dialog input, with a "use session title" shortcut) → `name-date`
+  - **Remove title (date only)** → `date`
+  The date always stays after the name.
+
+## Naming
+
+- `naming = date` (default): folder = a date-time stamp, e.g. `2026-12-10-13-21-28`.
+- `naming = title`: the session title at creation time; an empty title falls back to the date.
+- After a right-click rename the name is always `name-date`, e.g. `red-rose-ad-2026-12-10-13-21-28`.
+- Windows-forbidden characters are replaced; duplicate names get `-2`, `-3`.
+
+## Install
+
+In the DSH desktop app, use the plugin manager's "install from local directory"
+pointed at this repo, or link it in the profile:
+
+```yaml
+# profile package.json
+"@local/dsh-session-date-folders": "link:<path-to-this-repo>"
+```
+
+`cordis.patch.yml` inserts the plugin row into the composition.
+
+## Config
+
+| key | default | meaning |
+| --- | --- | --- |
+| `naming` | `date` | auto-folder naming: `date` / `title` |
+| `strategy` | `move` | collect outputs by moving (`move`) or copying (`copy`) |
+| `sweepRoot` | `true` | move new root-level outputs into the folder at turn end |
+
+## Limits
+
+- The right-click "Rename folder" only works for an **open** session (a live
+  agent) that already has a folder, because renaming must also update the
+  session's persisted working directory.
+- The turn-end sweep only scans the workspace **top level** and only
+  media/document extensions; it never touches code or config.
+
+## License
+
+MIT
