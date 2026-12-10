@@ -25,6 +25,7 @@
 import { mkdir, readdir, stat, rename, copyFile, unlink } from 'node:fs/promises'
 import { resolve as resolvePath, dirname, join, basename, extname } from 'node:path'
 import { createRequire } from 'node:module'
+import { spawn } from 'node:child_process'
 
 /**
  * 从运行中的 DSH 安装里解析 schemastery。bundle 是从工作区 link 过来的，
@@ -174,6 +175,15 @@ function composeFolderName(namePart, prefix) {
   if (safe && prefix) return `${safe}-${prefix}`
   if (safe) return safe
   return prefix || ''
+}
+
+/** 在操作系统的文件管理器里打开一个文件夹（Windows 资源管理器 / macOS Finder / Linux）。 */
+function openFolderInOs(folder) {
+  const cmd = process.platform === 'win32' ? 'explorer.exe'
+    : process.platform === 'darwin' ? 'open' : 'xdg-open'
+  const child = spawn(cmd, [folder], { detached: true, stdio: 'ignore' })
+  child.on('error', () => {})
+  child.unref()
 }
 
 /**
@@ -343,7 +353,7 @@ export function apply(ctx, config) {
     let agents
     try { agents = ctx.get('agents') } catch { agents = undefined }
     const agent = agents && typeof agents.get === 'function' ? agents.get(String(sessionId)) : undefined
-    if (!agent || !agent.session) return { ok: false, error: '请先打开这个会话，再重命名它的文件夹。' }
+    if (!agent || !agent.session) return { ok: false, error: '请先打开这个会话（右键操作需要会话处于打开状态）。' }
     const session = agent.session
     const root = originalRoot(session)
     const folder = ctx.workingDirectory.get(session)
@@ -383,7 +393,16 @@ export function apply(ctx, config) {
     return { ok: true, folder: target, name: basename(target) }
   }
 
-  // ── 0) HTTP 接口：客户端右键菜单「重命名文件夹」调用它 ─────────────────────
+  /** 在资源管理器里打开该会话的文件夹。 */
+  function openSessionFolder(sessionId) {
+    const located = locateSessionFolder(sessionId)
+    if (located.ok === false) return located
+    openFolderInOs(located.folder)
+    ctx.logger?.info?.(`session-date-folders: 打开文件夹 ${located.folder}`)
+    return { ok: true, folder: located.folder }
+  }
+
+  // ── 0) HTTP 接口：客户端右键菜单调用它（重命名文件夹 / 打开会话文件夹） ───
   ctx.inject(['webServer'], (scope) => {
     const sendJson = (res, status, payload) => {
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
@@ -413,6 +432,7 @@ export function apply(ctx, config) {
           let result
           if (body.op === 'info') result = folderInfo(body.sessionId)
           else if (body.op === 'rename') result = await renameSessionFolder(body.sessionId, body.name)
+          else if (body.op === 'open') result = openSessionFolder(body.sessionId)
           else { sendJson(res, 400, { ok: false, error: 'unknown op' }); return }
           sendJson(res, result.ok === false ? 400 : 200, result)
         } catch (error) {

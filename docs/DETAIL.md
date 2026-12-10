@@ -79,6 +79,11 @@ files after the change; folders created earlier keep their names.
 - 仅对**已打开（正在会话里）且已有文件夹**的会话生效，否则会提示先打开该会话。
   重命名后会同步更新会话的工作目录，下次恢复仍指向新文件夹。
 
+## 打开会话文件夹（右键一级菜单）
+
+右键某个会话 → **打开会话文件夹**，会在系统的文件管理器（Windows 资源管理器）里
+直接打开该会话的文件夹。同样只对**已打开且有文件夹**的会话生效。
+
 ## Behaviour and limits
 
 - The working-directory move is recorded in the Session log as a

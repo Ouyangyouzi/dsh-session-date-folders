@@ -33,6 +33,8 @@ window.__ModuleLoader__.load({
       unavailable: '设置服务未连接到本页面，请在「插件」页面打开本插件来修改。',
       current: '当前：',
       menuRename: '重命名文件夹',
+      menuOpenFolder: '打开会话文件夹',
+      menuOpenFail: '打开文件夹失败',
       menuByTitle: '用会话标题命名',
       menuCustom: '自定义命名…',
       menuClearTitle: '取消标题命名（只保留日期）',
@@ -551,40 +553,49 @@ window.__ModuleLoader__.load({
           name: 'shell.overlay', id: 'session-date-folders-rename-dialog', order: 60,
         }, () => h(RenameDialog, {})))
 
-        // 4) Right-click a Session → “重命名文件夹” 二级菜单：
-        //    用会话标题命名 / 自定义命名… / 取消标题命名（只保留日期）。
+        // 4) 会话右键菜单：一级「打开会话文件夹」+ 一级「重命名文件夹 ›」二级菜单
+        //    （用会话标题命名 / 自定义命名… / 取消标题命名）。
         ctx.inject(['contextMenus'], (scope) => {
           const renameTo = (sessionId, name) => postApi({ op: 'rename', sessionId, name })
+          const openFolder = (sessionId) => postApi({ op: 'open', sessionId })
           scope.effect(() => scope.contextMenus.register({
-            id: 'session-date-folders.rename-folder',
+            id: 'session-date-folders.session-menu',
             target: 'session',
             order: 205,
-            resolve: (target) => [{
-              id: 'rename-folder',
-              label: T.menuRename,
-              icon: { key: 'workspace.rename' },
-              children: [
-                {
-                  id: 'rename-by-title',
-                  label: T.menuByTitle,
-                  failureLabel: T.menuFail,
-                  run: () => renameTo(target.sessionId, target.displayTitle),
-                },
-                {
-                  id: 'rename-custom',
-                  label: T.menuCustom,
-                  failureLabel: T.menuFail,
-                  run: () => openRenameDialog(target.sessionId, target.displayTitle),
-                },
-                {
-                  id: 'rename-clear',
-                  label: T.menuClearTitle,
-                  failureLabel: T.menuFail,
-                  run: () => renameTo(target.sessionId, ''),
-                },
-              ],
-            }],
-          }), 'session-date-folders: rename menu')
+            resolve: (target) => [
+              {
+                id: 'open-folder',
+                label: T.menuOpenFolder,
+                failureLabel: T.menuOpenFail,
+                run: () => openFolder(target.sessionId),
+              },
+              {
+                id: 'rename-folder',
+                label: T.menuRename,
+                icon: { key: 'workspace.rename' },
+                children: [
+                  {
+                    id: 'rename-by-title',
+                    label: T.menuByTitle,
+                    failureLabel: T.menuFail,
+                    run: () => renameTo(target.sessionId, target.displayTitle),
+                  },
+                  {
+                    id: 'rename-custom',
+                    label: T.menuCustom,
+                    failureLabel: T.menuFail,
+                    run: () => openRenameDialog(target.sessionId, target.displayTitle),
+                  },
+                  {
+                    id: 'rename-clear',
+                    label: T.menuClearTitle,
+                    failureLabel: T.menuFail,
+                    run: () => renameTo(target.sessionId, ''),
+                  },
+                ],
+              },
+            ],
+          }), 'session-date-folders: session menu')
         })
       },
     }

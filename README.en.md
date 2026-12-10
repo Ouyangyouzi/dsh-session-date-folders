@@ -22,6 +22,7 @@ collect the files the session generates into that folder.
   - **Custom name…** (dialog input, with a "use session title" shortcut) → `name-date`
   - **Remove title (date only)** → `date`
   The date always stays after the name.
+- **Open folder (top-level)** — right-click a session → **Open session folder** to open that session's folder in the OS file manager.
 
 ## Naming
 
