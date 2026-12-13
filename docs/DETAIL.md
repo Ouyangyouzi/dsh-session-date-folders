@@ -86,6 +86,12 @@ files after the change; folders created earlier keep their names.
 
 ## Behaviour and limits
 
+### DSH 版本兼容
+
+- 本插件支持 DSH 0.2 与 0.3（`engines.dsh: ^0.2.3-alpha.2 || ^0.3.0-rc.1`）。
+- 0.3 起公开的 `Agent` 只有 `id`，不再有 `.session`；插件用 `ctx.sessions.get(agent.id)`
+  取 Session（`inject` 因此增加了 `sessions`）。0.2 的 `agent.session` 依旧可用。
+
 - The working-directory move is recorded in the Session log as a
   `workspace-root/change` event, so it survives reloads and resume.
 - The turn-end sweep is what guarantees absolute-path and shell-written outputs

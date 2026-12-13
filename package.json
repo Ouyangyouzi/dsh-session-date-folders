@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-session-date-folders",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "private": false,
   "license": "MIT",
   "type": "module",
@@ -36,7 +36,7 @@
     "@deepseek-ai/schemastery": "~3.20.0-alpha.1"
   },
   "engines": {
-    "dsh": "^0.2.3-alpha.2"
+    "dsh": "^0.2.3-alpha.2 || ^0.3.0-rc.1"
   },
   "dsh": {
     "bundle": {

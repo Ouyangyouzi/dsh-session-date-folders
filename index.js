@@ -72,7 +72,14 @@ const OUTPUT_EXTENSIONS = new Set([
   '.glb', '.gltf', '.obj', '.ply', '.stl', '.fbx',
 ])
 
-export const inject = ['tools', 'workingDirectory']
+/**
+ * DSH services used by the plugin.
+ *
+ * `sessions` is required since DSH 0.3: the public `Agent` is now only
+ * `{ readonly id }` (it no longer carries `.session`), so the Session object is
+ * looked up through `ctx.sessions.get(agent.id)`.
+ */
+export const inject = ['tools', 'workingDirectory', 'sessions']
 
 /** 本地时间戳，例如 2026-11-25-19-37-04。 */
 function stamp(date) {
@@ -259,6 +266,27 @@ export function apply(ctx, config) {
     return typeof cwd === 'string' && cwd !== '' ? cwd : null
   }
 
+  /**
+   * 取 agent 对应的 Session。
+   *
+   * DSH 0.3 起公开的 `Agent` 只有 `id`，不再挂 `.session`；Session 要经
+   * `ctx.sessions.get(agent.id)` 查。这里同时兼容 0.2（`agent.session` 还在）与
+   * 0.3，避免升级后又回退时两边都能跑。
+   */
+  function sessionOf(agent) {
+    if (!agent) return undefined
+    if (agent.session) return agent.session
+    const id = agent.id
+    if (id === undefined || id === null) return undefined
+    try {
+      const sessions = ctx.get('sessions')
+      if (sessions && typeof sessions.get === 'function') return sessions.get(id)
+    } catch {
+      // 没有 sessions 服务时只能返回 undefined
+    }
+    return undefined
+  }
+
   /** 是否子会话（不单独建文件夹）。 */
   function isSubagent(session) {
     const header = session?.header || {}
@@ -353,8 +381,8 @@ export function apply(ctx, config) {
     let agents
     try { agents = ctx.get('agents') } catch { agents = undefined }
     const agent = agents && typeof agents.get === 'function' ? agents.get(String(sessionId)) : undefined
-    if (!agent || !agent.session) return { ok: false, error: '请先打开这个会话（右键操作需要会话处于打开状态）。' }
-    const session = agent.session
+    const session = sessionOf(agent)
+    if (!agent || !session) return { ok: false, error: '请先打开这个会话（右键操作需要会话处于打开状态）。' }
     const root = originalRoot(session)
     const folder = ctx.workingDirectory.get(session)
     if (!root || !folder || resolvePath(folder) === resolvePath(root)) {
@@ -449,7 +477,7 @@ export function apply(ctx, config) {
       const agent = exec.agent
       if (!agent || !FILE_WRITING_TOOLS.has(name)) return next()
 
-      const session = agent.session
+      const session = sessionOf(agent)
       if (!session) return next()
       if (redirected.has(session)) return next()
 
@@ -483,7 +511,7 @@ export function apply(ctx, config) {
   ctx.on('agent/turn-stopping', async (payload) => {
     try {
       const agent = payload && payload.agent
-      const session = agent && agent.session
+      const session = sessionOf(agent)
       if (!agent || !session) return
       if (isSubagent(session)) return // 子会话不单独建文件夹
       await sweepOutputs(agent, session)

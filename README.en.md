@@ -59,6 +59,13 @@ pointed at this repo, or link it in the profile:
 - The turn-end sweep only scans the workspace **top level** and only
   media/document extensions; it never touches code or config.
 
+## Compatibility
+
+- Supports DSH **0.3** (`engines.dsh: ^0.2.3-alpha.2 || ^0.3.0-rc.1`).
+- Since 0.3 the public `Agent` no longer carries `.session`, so the plugin resolves
+  the Session through `ctx.sessions.get(agent.id)`; the 0.2 `agent.session` shape is
+  still supported, so both versions work.
+
 ## License
 
 MIT
