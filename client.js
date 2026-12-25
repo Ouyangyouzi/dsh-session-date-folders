@@ -11,8 +11,8 @@ window.__ModuleLoader__.load({
 
     // Shared copy. Kept inline so the client half has no extra files.
     const T = {
-      navLabel: '会话文件夹',
-      sectionTitle: '会话文件夹',
+      navLabel: '会话文件夹与提示音',
+      sectionTitle: '会话文件夹与提示音',
       sectionDesc: '每个会话第一次保存文件时，自动为它建一个文件夹，把该会话生成的文件放进去。这里设置文件夹的命名方式。',
       panelTitle: '会话文件夹命名方式',
       panelIntro:
@@ -163,6 +163,25 @@ window.__ModuleLoader__.load({
         else if (kind === 'pop') { note(600, 0, 0.12, 'triangle', 0.16); note(900, 0.06, 0.18, 'triangle', 0.12) }
       } catch (e) { /* ignore */ }
     }
+    async function saveSound(val) {
+      try { applyPrefs(await postApi({ op: 'sound-set', value: val })) } catch (e) { /* ignore */ }
+      playSound(val === 'off' ? 'ding' : val)
+    }
+    // Unlock WebAudio on the first user gesture so completion sounds can play.
+    if (typeof document !== 'undefined') {
+      const unlockAudio = () => {
+        try {
+          const AC = window.AudioContext || window.webkitAudioContext
+          if (!AC) return
+          if (!soundCtx) soundCtx = new AC()
+          if (soundCtx.state === 'suspended') soundCtx.resume().catch(() => {})
+        } catch (e) { /* ignore */ }
+      }
+      try {
+        document.addEventListener('pointerdown', unlockAudio, { capture: true })
+        document.addEventListener('keydown', unlockAudio, { capture: true })
+      } catch (e) { /* ignore */ }
+    }
 
     function ForkToggle(props) {
       const sessionId = props && props.sessionId
@@ -264,9 +283,7 @@ window.__ModuleLoader__.load({
       const choose = async (val) => {
         if (saving) return
         setSaving(true)
-        try { applyPrefs(await postApi({ op: 'sound-set', value: val })) } catch (e) { /* ignore */ }
-        finally { setSaving(false) }
-        playSound(val === 'off' ? 'ding' : val)
+        try { await saveSound(val) } finally { setSaving(false) }
       }
       return h('div', {
         style: {
@@ -506,7 +523,8 @@ window.__ModuleLoader__.load({
           }),
         ),
         !writable ? h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-danger, #d4380d)' } }, T.readOnly) : null,
-        touched ? h(StatusLine, { saving, failed }) : null)
+        touched ? h(StatusLine, { saving, failed }) : null,
+        h(SoundPicker, {}))
     }
 
     // ── Dock card: reads/writes through the shared `configForms` service ─────
@@ -571,6 +589,7 @@ window.__ModuleLoader__.load({
       const { form, snap } = useConfigForm(ctx)
       const [saving, setSaving] = React.useState(false)
       const [failed, setFailed] = React.useState(false)
+      const prefs = usePrefs()
 
       // Hide silently when the service/namespace isn't available on this surface.
       if (!form || !snap || snap.status === 'unavailable' || snap.status === 'loading') return null
@@ -611,7 +630,20 @@ window.__ModuleLoader__.load({
         },
           h(DockButton, { emoji: '📅', label: T.dateLabel, active: naming === 'date', disabled, onClick: () => choose('date') }),
           h(DockButton, { emoji: '📝', label: T.titleLabel, active: naming === 'title', disabled, onClick: () => choose('title') }),
-        ))
+        ),
+        h('select', {
+          'aria-label': T.soundTitle, title: T.soundTitle,
+          value: prefs.sound || 'off',
+          onChange: (e) => saveSound(e.target.value),
+          style: {
+            marginLeft: 4, padding: '4px 6px', borderRadius: 8, font: 'inherit', fontSize: 12,
+            border: '1px solid var(--dsw-alias-border, #e6e1e0)',
+            background: 'var(--dsw-alias-surface, #fff)', color: 'inherit',
+          },
+        },
+          [['off', '🔇 ' + T.soundOff], ['ding', '🔔 ' + T.soundDing], ['dingdong', '🎐 ' + T.soundDingDong], ['chime', '✨ ' + T.soundChime], ['pop', '💧 ' + T.soundPop]]
+            .map(([v, lab]) => h('option', { key: v, value: v }, lab))),
+        )
     }
 
     // ── Settings page section (sidebar entry under ⚙ Settings) ────────────────
@@ -628,11 +660,13 @@ window.__ModuleLoader__.load({
       const [failed, setFailed] = React.useState(false)
       const [saved, setSaved] = React.useState(false)
 
-      if (!form || !snap || snap.status === 'unavailable') {
-        return h('div', { style: { fontSize: 14, opacity: 0.7 } }, T.unavailable)
-      }
-      if (snap.status === 'loading') {
-        return h('div', { style: { fontSize: 14, opacity: 0.7 } }, T.loading)
+      if (!form || !snap || snap.status === 'unavailable' || snap.status === 'loading') {
+        const msg = (!form || !snap || snap.status === 'unavailable') ? T.unavailable : T.loading
+        return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 22, maxWidth: 860 } },
+          h('div', { style: { fontWeight: 700, fontSize: 20 } }, T.sectionTitle),
+          h(SoundPicker, {}),
+          h('div', { style: { fontSize: 14, opacity: 0.7 } }, msg),
+        )
       }
 
       const naming = namingOf(snap.value)
@@ -673,6 +707,9 @@ window.__ModuleLoader__.load({
             h('div', { style: { fontSize: 13, opacity: 0.7, lineHeight: 1.5 } }, T.sectionDesc),
           ),
         ),
+
+        // 完成提示音（放在最前面，方便找）
+        h(SoundPicker, {}),
 
         // The one setting card
         h('div', {
@@ -726,9 +763,6 @@ window.__ModuleLoader__.load({
           h('div', { style: { marginTop: 6, opacity: 0.8 } }, T.helpLimit),
           h('div', { style: { marginTop: 10, fontWeight: 600 } }, T.current + (naming === 'title' ? T.titleLabel : T.dateLabel)),
         ),
-
-        // 完成提示音
-        h(SoundPicker, {}),
 
         // 分叉会话折叠说明
         h('div', {

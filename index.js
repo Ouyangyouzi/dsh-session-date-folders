@@ -62,7 +62,7 @@ function prefsPath() {
 
 function normalizePrefs(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
-  const sound = SOUND_VALUES.includes(src.sound) ? src.sound : 'off'
+  const sound = SOUND_VALUES.includes(src.sound) ? src.sound : 'chime'
   const links = {}
   if (src.links && typeof src.links === 'object' && !Array.isArray(src.links)) {
     for (const [parentId, children] of Object.entries(src.links)) {
