@@ -889,9 +889,13 @@ window.__ModuleLoader__.load({
         )
       } else if (!ready) {
         const msg = (!form || !snap || snap.status === 'unavailable') ? T.unavailable : T.loading
-        body = h('div', { style: { fontSize: 14, opacity: 0.7 } }, msg)
+        body = h(React.Fragment, null,
+          h(DeleteFolderSetting, {}),
+          h('div', { style: { fontSize: 14, opacity: 0.7 } }, msg),
+        )
       } else {
         body = h(React.Fragment, null,
+          h(DeleteFolderSetting, {}),
           h('div', {
             style: {
               border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 14,
@@ -941,7 +945,6 @@ window.__ModuleLoader__.load({
             h('div', { style: { marginTop: 6, opacity: 0.8 } }, T.helpLimit),
             h('div', { style: { marginTop: 10, fontWeight: 600 } }, T.current + (naming === 'title' ? T.titleLabel : T.dateLabel)),
           ),
-          h(DeleteFolderSetting, {}),
         )
       }
 
