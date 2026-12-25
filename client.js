@@ -61,6 +61,7 @@ window.__ModuleLoader__.load({
       dlgFail: '重命名失败',
       tabFolder: '文件夹',
       tabSound: '会话通知音',
+      tabFx: '运行动效',
       soundTitle: '会话通知音',
       soundIntro: '任何会话回复结束（回合完成）时播放通知音。选一个喜欢的，可点「试听」。',
       volumeLabel: '音量',
@@ -78,6 +79,17 @@ window.__ModuleLoader__.load({
       soundBubble: '气泡',
       soundSuccess: '完成',
       soundSoft: '轻柔',
+      fxTitle: '会话运行中动效',
+      fxIntro: '会话正在回复运行时，在会话标题下方显示动效；回复结束后动效停止，并在末尾显示一个圆点（颜色可自定义）。官方自带的转圈保留。',
+      fxOff: '关闭',
+      fxMarquee: '跑马灯',
+      fxBreath: '呼吸灯',
+      fxFlow: '流光',
+      fxNeon: '霓虹',
+      fxRainbow: '彩虹',
+      dotLabel: '结束圆点颜色',
+      dotHint: '会话回复结束后在末尾显示的圆点颜色',
+      fxPreview: '结束圆点预览',
       forkTitle: '分叉会话折叠',
       forkDesc: '在会话上点「分叉会话」后，分叉出来的会话会缩进显示在原会话下面（后面标记 fork），可以点箭头展开/收起。新分叉默认展开显示。',
       forkExpand: '展开分叉会话',
@@ -99,7 +111,17 @@ window.__ModuleLoader__.load({
       ['soft', '🌙', 'soundSoft'],
       ['pop', '💧', 'soundPop'],
     ]
+    const FX_OPTIONS = [
+      ['off', '⏹️', 'fxOff'],
+      ['marquee', '✨', 'fxMarquee'],
+      ['breath', '🌙', 'fxBreath'],
+      ['flow', '🌊', 'fxFlow'],
+      ['neon', '💡', 'fxNeon'],
+      ['rainbow', '🌈', 'fxRainbow'],
+    ]
     let workspaceApi = null
+    const runState = { running: new Set() }
+    let refreshRunEffects = null
 
     // ── Tiny shared store for the rename dialog (module-scoped) ────────────
     function createStore(initial) {
@@ -149,7 +171,7 @@ window.__ModuleLoader__.load({
     }
 
     // ── Preferences: completion sound + fork-fold links + delete behaviour ──
-    const prefsStore = createStore({ loaded: false, sound: 'chime', volume: 0.8, deleteFolderOnDelete: false, links: {}, collapsed: {} })
+    const prefsStore = createStore({ loaded: false, sound: 'chime', volume: 0.8, deleteFolderOnDelete: false, runEffect: 'marquee', doneDotColor: '#22c55e', links: {}, collapsed: {} })
     function applyPrefs(data) {
       if (!data) return
       prefsStore.set({
@@ -157,6 +179,8 @@ window.__ModuleLoader__.load({
         sound: data.sound || 'chime',
         volume: typeof data.volume === 'number' ? data.volume : 0.8,
         deleteFolderOnDelete: data.deleteFolderOnDelete === true,
+        runEffect: data.runEffect || 'marquee',
+        doneDotColor: typeof data.doneDotColor === 'string' ? data.doneDotColor : '#22c55e',
         links: data.links || {},
         collapsed: data.collapsed || {},
       })
@@ -905,7 +929,9 @@ window.__ModuleLoader__.load({
       }, label)
 
       let body
-      if (tab === 'sound') {
+      if (tab === 'fx') {
+        body = h(RunEffectPicker, {})
+      } else if (tab === 'sound') {
         body = h(React.Fragment, null,
           h(SoundPicker, {}),
           h('div', {
@@ -999,8 +1025,67 @@ window.__ModuleLoader__.load({
         h('div', { role: 'tablist', 'aria-label': T.sectionTitle, style: { display: 'flex', gap: 8 } },
           tabButton('folder', T.tabFolder),
           tabButton('sound', T.tabSound),
+          tabButton('fx', T.tabFx),
         ),
         body,
+      )
+    }
+
+    function RunEffectPicker() {
+      const prefs = usePrefs()
+      const [saving, setSaving] = React.useState(false)
+      React.useEffect(() => { if (!prefs.loaded) refreshPrefs() }, [prefs.loaded])
+      const choose = async (val) => {
+        if (saving) return
+        setSaving(true)
+        try { applyPrefs(await postApi({ op: 'run-effect-set', value: val })) } catch (e) { /* ignore */ }
+        finally { setSaving(false) }
+      }
+      const setColor = async (val) => {
+        try { applyPrefs(await postApi({ op: 'dot-color-set', value: val })) } catch (e) { /* ignore */ }
+      }
+      const dotColor = /^#[0-9a-fA-F]{6}$/.test(prefs.doneDotColor || '') ? prefs.doneDotColor : '#22c55e'
+      return h('div', {
+        style: {
+          border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 14,
+          padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 12,
+          background: 'var(--dsw-alias-bg-layer-1)',
+        },
+      },
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          h('div', { style: { fontWeight: 700, fontSize: 15 } }, T.fxTitle),
+          h('div', { style: { fontSize: 13, opacity: 0.7, lineHeight: 1.5 } }, T.fxIntro),
+        ),
+        h('div', { role: 'radiogroup', 'aria-label': T.fxTitle, style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+          FX_OPTIONS.map(([val, emoji, key]) => {
+            const active = (prefs.runEffect || 'marquee') === val
+            return h('button', {
+              key: val, type: 'button', role: 'radio', 'aria-checked': active ? 'true' : 'false',
+              onClick: () => choose(val),
+              style: {
+                display: 'flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 10,
+                cursor: saving ? 'default' : 'pointer', font: 'inherit', fontSize: 13,
+                fontWeight: active ? 700 : 500,
+                border: active ? '2px solid var(--dsw-alias-brand-primary)' : '1px solid var(--dsw-alias-border-l1)',
+                background: active ? 'var(--dsw-alias-bg-layer-2)' : 'var(--dsw-alias-bg-layer-1)',
+                color: 'var(--dsw-alias-label-primary)',
+              },
+            }, emoji + ' ' + T[key])
+          }),
+        ),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
+          h('span', { style: { fontSize: 13, opacity: 0.8, minWidth: 88 } }, T.dotLabel),
+          h('input', {
+            type: 'color', value: dotColor, onInput: (e) => setColor(e.target.value),
+            style: { width: 44, height: 28, padding: 0, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 6, background: 'transparent', cursor: 'pointer' },
+          }),
+          h('span', { style: { fontSize: 12, opacity: 0.7 } }, dotColor),
+        ),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10, background: 'var(--dsw-alias-bg-layer-2)' } },
+          h('span', { style: { fontSize: 12, opacity: 0.8 } }, T.fxPreview),
+          h('span', { style: { width: 8, height: 8, borderRadius: '50%', background: dotColor, boxShadow: '0 0 6px ' + dotColor, color: dotColor } }),
+          h('span', { style: { fontSize: 11, opacity: 0.6, marginLeft: 4 } }, T.dotHint),
+        ),
       )
     }
 
@@ -1208,6 +1293,9 @@ window.__ModuleLoader__.load({
         const id = String(sessionId)
         const prev = running.get(id)
         running.set(id, isRunning)
+        if (isRunning === true) runState.running.add(id)
+        else if (isRunning === false) runState.running.delete(id)
+        try { if (refreshRunEffects) refreshRunEffects() } catch (e) { /* ignore */ }
         if (prev === true && isRunning === false) {
           const snd = prefsStore.get().sound
           if (snd && snd !== 'off') playSound(snd)
@@ -1248,6 +1336,92 @@ window.__ModuleLoader__.load({
       } catch (e) { /* ignore */ }
     }
 
+    // 运行中动效（跑马灯/呼吸灯/流光/霓虹/彩虹）+ 结束后末尾圆点（颜色可配）
+    function installRunEffects() {
+      if (typeof document === 'undefined') return
+      let scheduled = false
+      let observer = null
+      const observe = () => { try { observer.observe(document.body, { childList: true, subtree: true }) } catch (e) { /* ignore */ } }
+      const ensureStyle = () => {
+        let st = document.querySelector('style[data-plugin-css="session-date-folders-run-effects"]')
+        if (!st) {
+          st = document.createElement('style')
+          st.setAttribute('data-plugin-css', 'session-date-folders-run-effects')
+          st.textContent = [
+            '[data-sdf-fx="bar"] { position: absolute; left: 30px; right: 14px; bottom: 2px; height: 2px; border-radius: 2px; overflow: hidden; pointer-events: none; z-index: 2; }',
+            '.sdf-fx-inner { position: absolute; top: 0; bottom: 0; border-radius: 2px; }',
+            '.sdf-fx-marquee { width: 42%; background: linear-gradient(90deg, transparent, var(--dsw-alias-brand-primary), transparent); animation: sdf-marquee 1.3s linear infinite; }',
+            '@keyframes sdf-marquee { 0% { left: -42%; } 100% { left: 100%; } }',
+            '.sdf-fx-breath { left: 0; width: 100%; background: var(--dsw-alias-brand-primary); animation: sdf-breath 1.6s ease-in-out infinite; }',
+            '@keyframes sdf-breath { 0%, 100% { opacity: 0.25; box-shadow: 0 0 2px transparent; } 50% { opacity: 1; box-shadow: 0 0 8px var(--dsw-alias-brand-primary); } }',
+            '.sdf-fx-flow { width: 60%; background: linear-gradient(90deg, transparent, #7dd3fc, var(--dsw-alias-brand-primary), transparent); animation: sdf-marquee 0.9s linear infinite; }',
+            '.sdf-fx-neon { left: 0; width: 100%; background: linear-gradient(90deg, #22d3ee, #a78bfa, #f472b6, #22d3ee); background-size: 200% 100%; animation: sdf-neon 1.4s linear infinite; }',
+            '.sdf-fx-rainbow { left: 0; width: 100%; background: linear-gradient(90deg, #ef4444, #f59e0b, #22c55e, #3b82f6, #a855f7, #ef4444); background-size: 200% 100%; animation: sdf-neon 1.1s linear infinite; }',
+            '@keyframes sdf-neon { 0% { background-position: 0% 0; } 100% { background-position: 200% 0; } }',
+            '[data-sdf-fx="dot"] { width: 8px; height: 8px; border-radius: 50%; margin-left: 6px; flex: 0 0 auto; box-shadow: 0 0 6px currentColor; pointer-events: none; }',
+          ].join('\n')
+          ;(document.head || document.documentElement).appendChild(st)
+        }
+      }
+      const applyNow = () => {
+        scheduled = false
+        try {
+          if (observer) observer.disconnect()
+          ensureStyle()
+          const prefs = prefsStore.get()
+          const effect = prefs.runEffect || 'marquee'
+          const dotColor = /^#[0-9a-fA-F]{6}$/.test(prefs.doneDotColor || '') ? prefs.doneDotColor : '#22c55e'
+          const rows = document.querySelectorAll('[data-row-key^="session:"]')
+          for (const row of rows) {
+            const key = row.getAttribute('data-row-key') || ''
+            const id = key.slice('session:'.length)
+            const isRunning = runState.running.has(id)
+            row.style.position = 'relative'
+            let bar = null
+            for (const ch of row.children) { if (ch.getAttribute('data-sdf-fx') === 'bar') { bar = ch; break } }
+            let dot = null
+            for (const ch of row.children) { if (ch.getAttribute('data-sdf-fx') === 'dot') { dot = ch; break } }
+            if (isRunning && effect !== 'off') {
+              if (!bar) {
+                bar = document.createElement('span')
+                bar.setAttribute('data-sdf-fx', 'bar')
+                const inner = document.createElement('span')
+                inner.setAttribute('data-sdf-fx-inner', '1')
+                bar.appendChild(inner)
+                row.appendChild(bar)
+              }
+              const inner = bar.firstElementChild
+              if (inner) {
+                const cls = 'sdf-fx-inner sdf-fx-' + effect
+                if (inner.className !== cls) inner.className = cls
+              }
+              if (dot) dot.remove()
+            } else {
+              if (bar) bar.remove()
+              if (!isRunning) {
+                if (!dot) {
+                  dot = document.createElement('span')
+                  dot.setAttribute('data-sdf-fx', 'dot')
+                  dot.title = '会话已结束'
+                  row.appendChild(dot)
+                }
+                dot.style.background = dotColor
+                dot.style.color = dotColor
+              } else if (dot) {
+                dot.remove()
+              }
+            }
+          }
+          if (observer) observe()
+        } catch (e) { if (observer) observe() }
+      }
+      const schedule = () => { if (scheduled) return; scheduled = true; setTimeout(applyNow, 50) }
+      refreshRunEffects = schedule
+      prefsStore.subscribe(schedule)
+      try { observer = new MutationObserver(() => schedule()); observe() } catch (e) { /* ignore */ }
+      schedule()
+    }
+
     return {
       // `slots` is required; `configForms` is optional — a deployment without the
       // settings UI still loads this plugin, and the settings page/dock simply hide.
@@ -1265,6 +1439,7 @@ window.__ModuleLoader__.load({
           })
         } catch (e) { /* ignore */ }
         installForkDom()
+        installRunEffects()
         installSoundWatcher(ctx)
         ctx.inject(['sessions'], (scope) => {
           try {

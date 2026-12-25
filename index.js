@@ -54,6 +54,7 @@ const z = loadSchemastery()
 // ── 偏好（完成提示音 + 分叉会话折叠关系）────────────────────────────────────
 // 存在 DSH_HOME/storage 下，跨端口/重启保留（localStorage 会随端口变化）。
 const SOUND_VALUES = ['off', 'ding', 'dingdong', 'chime', 'pop', 'opencode', 'bell', 'marimba', 'bubble', 'success', 'soft']
+const RUN_EFFECTS = ['off', 'marquee', 'breath', 'flow', 'neon', 'rainbow']
 
 function prefsPath() {
   const home = process.env.DSH_HOME || join(process.env.USERPROFILE || process.cwd(), '.dsh')
@@ -66,6 +67,8 @@ function normalizePrefs(raw) {
   const volumeRaw = Number(src.volume)
   const volume = Number.isFinite(volumeRaw) ? Math.max(0, Math.min(1, volumeRaw)) : 0.8
   const deleteFolderOnDelete = src.deleteFolderOnDelete === true
+  const runEffect = RUN_EFFECTS.includes(src.runEffect) ? src.runEffect : 'marquee'
+  const doneDotColor = typeof src.doneDotColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.doneDotColor) ? src.doneDotColor : '#22c55e'
   const folders = {}
   if (src.folders && typeof src.folders === 'object' && !Array.isArray(src.folders)) {
     for (const [sessionId, folder] of Object.entries(src.folders)) {
@@ -86,7 +89,7 @@ function normalizePrefs(raw) {
       if (typeof parentId === 'string' && parentId !== '' && value === true) collapsed[parentId] = true
     }
   }
-  return { sound, volume, deleteFolderOnDelete, folders, links, collapsed }
+  return { sound, volume, deleteFolderOnDelete, runEffect, doneDotColor, folders, links, collapsed }
 }
 
 let prefsCache = null
@@ -616,6 +619,22 @@ export function apply(ctx, config) {
     return { ok: true, ...prefs }
   }
 
+  async function runEffectSet(value) {
+    if (!RUN_EFFECTS.includes(value)) return { ok: false, error: '未知的运行效果' }
+    const prefs = await loadPrefs()
+    prefs.runEffect = value
+    await savePrefs()
+    return { ok: true, ...prefs }
+  }
+
+  async function dotColorSet(value) {
+    if (typeof value !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(value)) return { ok: false, error: '无效的颜色' }
+    const prefs = await loadPrefs()
+    prefs.doneDotColor = value
+    await savePrefs()
+    return { ok: true, ...prefs }
+  }
+
   async function volumeSet(value) {
     const v = Number(value)
     if (!Number.isFinite(v)) return { ok: false, error: '无效的音量' }
@@ -697,6 +716,8 @@ export function apply(ctx, config) {
           else if (body.op === 'rewind') result = await rewindToMessage(body.sessionId, body.messageId)
           else if (body.op === 'prefs-get') result = await prefsGet()
           else if (body.op === 'sound-set') result = await soundSet(body.value)
+          else if (body.op === 'run-effect-set') result = await runEffectSet(body.value)
+          else if (body.op === 'dot-color-set') result = await dotColorSet(body.value)
           else if (body.op === 'volume-set') result = await volumeSet(body.value)
           else if (body.op === 'delete-folder-set') result = await deleteFolderSet(body.value === true)
           else if (body.op === 'fork-link-add') result = await forkLinkAdd(body.parentId, body.childId)

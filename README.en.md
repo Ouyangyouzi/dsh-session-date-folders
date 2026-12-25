@@ -27,6 +27,7 @@ collect the files the session generates into that folder.
 - **Session notification sound** — plays a sound when any session finishes a reply (default: Chime). In Settings → Session folder settings → Session notification sound choose the sound (Off / OpenCode style / Ding / Ding-dong / Chime / Bell / Marimba / Bubble / Success / Soft / Pop), adjust the volume and preview; also available on the plugin page and in the dropdown under the composer.
 - **Delete folder with session** — toggle in Settings → Session folder settings → Folder (off by default): when a session is deleted (moved to trash), also delete its folder on disk.
 - **Rewind to here** — a circular-arrow button on user/assistant message actions: forks the session at the event before that message, opens the new session and archives the source.
+- **Running effects** — while a session is replying, an effect (Marquee / Breath / Flow / Neon / Rainbow, chosen in Settings → Session folder settings → Running effects) animates under the title; when done it stops and a dot (color configurable) shows at the end. The official spinner is kept.
 
 ## Naming
 
