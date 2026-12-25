@@ -1617,6 +1617,15 @@ window.__ModuleLoader__.load({
             const parentRow = rowOf(pid)
             const kids = links[pid] || []
             if (!parentRow || kids.length === 0) continue
+            // ֻ�е�ǰ������ȷʵ��������һ���ֲ��ӻỰ��ʱ������ʾ�۵���ť��
+            const hasAnyChildRow = (function check(id) {
+              for (const cid of (links[id] || [])) {
+                if (rowOf(cid)) return true
+                if (check(cid)) return true
+              }
+              return false
+            })(pid)
+            if (!hasAnyChildRow) continue
             const isCollapsed = !!collapsed[pid]
 
             let wrap = null
