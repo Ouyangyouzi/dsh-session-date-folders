@@ -526,12 +526,42 @@ export function apply(ctx, config) {
   }
 
   /** 在资源管理器里打开该会话的文件夹。 */
-  function openSessionFolder(sessionId) {
-    const located = locateSessionFolder(sessionId)
-    if (located.ok === false) return located
-    openFolderInOs(located.folder)
-    ctx.logger?.info?.(`session-date-folders: 打开文件夹 ${located.folder}`)
-    return { ok: true, folder: located.folder }
+  /** 解析会话要打开的文件夹：优先会话自己的文件夹，没有则用它的工作区根目录。 */
+  async function resolveOpenFolder(sessionId) {
+    const id = String(sessionId ?? '')
+    if (!id) return { ok: false, error: '无效的会话' }
+    let agent
+    try { agent = ctx.get('agents')?.get?.(id) } catch { agent = undefined }
+    const session = sessionOf(agent)
+    if (agent && session) {
+      const root = originalRoot(session)
+      const cur = ctx.workingDirectory.get(session)
+      let folder = null
+      if (root && cur && resolvePath(cur) !== resolvePath(root)) folder = cur
+      if (!folder) folder = root || cur || null
+      if (folder) return { ok: true, folder }
+    }
+    const prefs = await loadPrefs()
+    if (prefs.folders[id]) {
+      try { if ((await stat(prefs.folders[id])).isDirectory()) return { ok: true, folder: prefs.folders[id] } } catch { /* ignore */ }
+    }
+    try {
+      const persist = ctx.get('sessionPersistence')
+      if (persist && typeof persist.stat === 'function') {
+        const snap = await persist.stat(id)
+        const cwd = snap && snap.header && snap.header.cwd
+        if (typeof cwd === 'string' && cwd !== '') return { ok: true, folder: cwd }
+      }
+    } catch { /* ignore */ }
+    return { ok: false, error: '找不到这个会话的文件夹。' }
+  }
+
+  async function openSessionFolder(sessionId) {
+    const resolved = await resolveOpenFolder(sessionId)
+    if (resolved.ok === false) return resolved
+    openFolderInOs(resolved.folder)
+    ctx.logger?.info?.(`session-date-folders: 打开文件夹 ${resolved.folder}`)
+    return { ok: true, folder: resolved.folder }
   }
 
   /** 仅删除该会话在磁盘上的文件夹（会话保留）。 */

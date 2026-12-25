@@ -1326,11 +1326,8 @@ window.__ModuleLoader__.load({
 
     // 行内「打开会话文件夹」按钮：只有确实存在会话文件夹的会话才渲染。
     function FolderRowAction(props) {
-      const prefs = usePrefs()
       const sessionId = props && props.sessionId
-      const folder = sessionId && prefs.folders ? prefs.folders[sessionId] : null
-      React.useEffect(() => { try { refreshPrefsThrottled() } catch (e) { /* ignore */ } }, [sessionId])
-      if (!sessionId || !folder) return null
+      if (!sessionId) return null
       const onClick = async (e) => {
         e.preventDefault()
         e.stopPropagation()
@@ -1860,16 +1857,14 @@ window.__ModuleLoader__.load({
             target: 'session',
             order: 205,
             resolve: (target) => {
-              const actions = []
-              const currentPrefs = prefsStore.get()
-              if (currentPrefs.folders && currentPrefs.folders[target.sessionId]) {
-                actions.push({
+              const actions = [
+                {
                   id: 'open-folder',
                   label: T.menuOpenFolder,
                   failureLabel: T.menuOpenFail,
                   run: () => openFolder(target.sessionId),
-                })
-              }
+                },
+              ]
               actions.push({
                   id: 'rename-folder',
                   label: T.menuRename,
