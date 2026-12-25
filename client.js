@@ -120,7 +120,7 @@ window.__ModuleLoader__.load({
       ['rainbow', '🌈', 'fxRainbow'],
     ]
     let workspaceApi = null
-    const runState = { running: new Set() }
+    const runState = { running: new Set(), unread: new Set() }
     let refreshRunEffects = null
 
     // ── Tiny shared store for the rename dialog (module-scoped) ────────────
@@ -1322,11 +1322,14 @@ window.__ModuleLoader__.load({
               if (!snap || typeof snap.forEach !== 'function') return
               snap.forEach((st, id) => {
                 const now = st ? st.running : undefined
+                if (st && st.completionUnread === true) runState.unread.add(String(id))
+                else runState.unread.delete(String(id))
                 if (prev.get(id) !== now) {
                   prev.set(id, now)
                   if (now === true || now === false) observeRunning(id, now)
                 }
               })
+              try { if (refreshRunEffects) refreshRunEffects() } catch (e) { /* ignore */ }
             }
             update()
             const off = status.subscribe(update)
@@ -1398,11 +1401,11 @@ window.__ModuleLoader__.load({
               if (dot) dot.remove()
             } else {
               if (bar) bar.remove()
-              if (!isRunning) {
+              if (!isRunning && runState.unread.has(id)) {
                 if (!dot) {
                   dot = document.createElement('span')
                   dot.setAttribute('data-sdf-fx', 'dot')
-                  dot.title = '会话已结束'
+                  dot.title = '会话已完成（未查看）'
                   row.appendChild(dot)
                 }
                 dot.style.background = dotColor
@@ -1494,12 +1497,9 @@ window.__ModuleLoader__.load({
           name: 'shell.overlay', id: 'session-date-folders-rename-dialog', order: 60,
         }, () => h(RenameDialog, {})))
 
-        // 4.5) Message actions: "倒回至此处" on user and assistant messages.
+        // 4.5) Message actions: "倒回至此处" only on the user's own messages.
         ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register({
           name: 'conversation.chat.user-actions', id: 'session-date-folders-rewind-user', order: 30,
-        }, (props) => h(RewindAction, props)))
-        ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
-          name: 'conversation.chat.assistant-actions', id: 'session-date-folders-rewind-assistant', order: 25,
         }, (props) => h(RewindAction, props)))
 
         // 4) 会话右键菜单：一级「打开会话文件夹」+ 一级「重命名文件夹 ›」二级菜单
