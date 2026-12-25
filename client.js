@@ -80,17 +80,21 @@ window.__ModuleLoader__.load({
       soundSuccess: '完成',
       soundSoft: '轻柔',
       fxTitle: '会话运行中动效',
-      fxIntro: '会话正在回复运行时，在会话标题下方显示动效；回复结束后动效停止，并在末尾显示一个圆点（颜色可自定义）。官方自带的转圈保留。',
+      fxIntro: '会话正在回复运行时，在会话标题下方显示动效；回复结束后动效停止，并在末尾显示一个小铃铛（颜色可自定义，仅未查看的已完成会话显示）。官方自带的转圈保留。',
       fxOff: '关闭',
       fxMarquee: '跑马灯',
       fxBreath: '呼吸灯',
       fxFlow: '流光',
       fxNeon: '霓虹',
       fxRainbow: '彩虹',
-      dotLabel: '结束圆点颜色',
-      dotHint: '会话回复结束后在末尾显示的圆点颜色',
-      fxPreview: '结束圆点预览',
+      dotLabel: '结束铃铛颜色',
+      dotHint: '会话回复结束且未查看时，末尾显示这个小铃铛。',
+      fxPreview: '结束铃铛预览',
       fxPreviewTitle: '效果预览',
+      forkHereTitle: '分叉会话',
+      forkHereHint: '从此消息分叉会话\n以这条消息为起点创建一个新会话。',
+      forkHereConfirm: '从此消息分叉会话？\n将基于这条消息及之前的内容创建一个新会话。',
+      forkHereFail: '分叉失败',
       forkTitle: '分叉会话折叠',
       forkDesc: '在会话上点「分叉会话」后，分叉出来的会话会缩进显示在原会话下面（后面标记 fork），可以点箭头展开/收起。新分叉默认展开显示。',
       forkExpand: '展开分叉会话',
@@ -155,6 +159,17 @@ window.__ModuleLoader__.load({
         return data
       })
     }
+    function bellSvg(color, size) {
+      const s = size || 14
+      return h('svg', {
+        width: s, height: s, viewBox: '0 0 24 24', fill: 'none', stroke: color,
+        strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
+        style: { display: 'block', filter: 'drop-shadow(0 0 4px ' + color + ')' },
+      },
+        h('path', { d: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9' }),
+        h('path', { d: 'M13.73 21a2 2 0 0 1-3.46 0' }))
+    }
+
     function previewName(name, prefix) {
       const n = String(name || '').trim()
       if (n && prefix) return `${n}-${prefix}`
@@ -1137,7 +1152,7 @@ window.__ModuleLoader__.load({
         ),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10, background: 'var(--dsw-alias-bg-layer-2)' } },
           h('span', { style: { fontSize: 12, opacity: 0.8 } }, T.fxPreview),
-          h('span', { style: { width: 8, height: 8, borderRadius: '50%', background: dotColor, boxShadow: '0 0 6px ' + dotColor, color: dotColor } }),
+          h('span', { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center' } }, bellSvg(dotColor, 14)),
           h('span', { style: { fontSize: 11, opacity: 0.6, marginLeft: 4 } }, T.dotHint),
         ),
       )
@@ -1189,13 +1204,86 @@ window.__ModuleLoader__.load({
       }, h('path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }), h('path', { d: 'M3 3v5h5' })))
     }
 
-    // Direct DOM fork folding: nest child rows under their parent, show a
-    // round chevron toggle on the parent and a "fork" chip on children.
-    function installForkDom() {
+    // "分叉会话" action on user messages: fork including that message, open child.
+    function ForkHereAction(props) {
+      const sessionId = props && props.sessionId
+      const messageId = props && props.messageId
+      const [busy, setBusy] = React.useState(false)
+      if (!sessionId || !messageId) return null
+      const onClick = async (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        if (busy) return
+        try {
+          if (typeof window.confirm === 'function' && !window.confirm(T.forkHereConfirm)) return
+        } catch (err) { /* ignore */ }
+        setBusy(true)
+        try {
+          const res = await postApi({ op: 'fork-here', sessionId, messageId })
+          const childId = res && res.sessionId
+          if (childId) {
+            try { applyPrefs(await postApi({ op: 'fork-link-add', parentId: sessionId, childId })) } catch (err) { /* ignore */ }
+            try { workspaceApi?.openSession?.(childId) } catch (err) { /* ignore */ }
+          }
+        } catch (err) {
+          try { if (typeof window.alert === 'function') window.alert(T.forkHereFail + '：' + ((err && err.message) || err)) } catch (e2) { /* ignore */ }
+        } finally {
+          setBusy(false)
+        }
+      }
+      return h('button', {
+        type: 'button',
+        title: T.forkHereHint,
+        'aria-label': T.forkHereTitle,
+        disabled: busy,
+        onClick,
+        style: {
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          width: 24, height: 24, padding: 0, border: 'none', background: 'transparent',
+          color: 'inherit', cursor: busy ? 'default' : 'pointer', borderRadius: 6,
+          opacity: busy ? 0.45 : 0.8, flex: '0 0 auto',
+        },
+      }, h('svg', {
+        width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
+      },
+        h('circle', { cx: 6, cy: 5, r: 2.2 }),
+        h('circle', { cx: 18, cy: 5, r: 2.2 }),
+        h('circle', { cx: 12, cy: 19, r: 2.2 }),
+        h('path', { d: 'M6 7.2v2.3a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7.2' }),
+        h('path', { d: 'M12 11.5V16.8' }),
+      ))
+    }
+
+    // Combined sidebar FX:
+    //  - fork folding: nest child rows under their parent, round chevron toggle,
+    //    "fork" chip on children
+    //  - running effect bar under the session title + completion bell (unread)
+    // One scoped observer, one idempotent apply pass, no cross-triggering.
+    function installSidebarFx() {
       if (typeof document === 'undefined') return
       let scheduled = false
       let observer = null
       let lastCss = ''
+      const SVG_NS = 'http://www.w3.org/2000/svg'
+      const inSidebar = (node) => {
+        const el = node && node.nodeType === 1 ? node : (node && node.parentElement)
+        if (!el || !el.closest) return false
+        try {
+          return !!(el.closest('[data-sidebar-list-area]') || el.closest('[role="tree"]') || el.closest('[data-row-key^="session:"]'))
+        } catch (e) { return false }
+      }
+      const touchesSidebar = (m) => {
+        if (inSidebar(m.target)) return true
+        const list = m.addedNodes || []
+        for (const n of list) {
+          if (!n || n.nodeType !== 1) continue
+          try {
+            if ((n.matches && (n.matches('[data-sidebar-list-area]') || n.matches('[role="tree"]') || n.matches('[data-row-key^="session:"]'))) || (n.querySelector && n.querySelector('[data-row-key^="session:"]'))) return true
+          } catch (e) { /* ignore */ }
+        }
+        return false
+      }
       const observe = () => {
         try { observer.observe(document.body, { childList: true, subtree: true }) } catch (e) { /* ignore */ }
       }
@@ -1207,7 +1295,7 @@ window.__ModuleLoader__.load({
         const btn = document.createElement('button')
         btn.type = 'button'
         btn.style.cssText = 'width:26px;height:26px;padding:0;border:none;border-radius:50%;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;transition:background .15s;'
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+        const svg = document.createElementNS(SVG_NS, 'svg')
         svg.setAttribute('width', '16')
         svg.setAttribute('height', '16')
         svg.setAttribute('viewBox', '0 0 24 24')
@@ -1217,7 +1305,7 @@ window.__ModuleLoader__.load({
         svg.setAttribute('stroke-linecap', 'round')
         svg.setAttribute('stroke-linejoin', 'round')
         svg.style.cssText = 'display:block;transition:transform .15s;'
-        const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline')
+        const poly = document.createElementNS(SVG_NS, 'polyline')
         poly.setAttribute('points', '6 9 12 15 18 9')
         svg.appendChild(poly)
         btn.appendChild(svg)
@@ -1226,13 +1314,44 @@ window.__ModuleLoader__.load({
         wrap.appendChild(btn)
         return wrap
       }
-
       function makeChip() {
         const chip = document.createElement('span')
         chip.setAttribute('data-sdf-fork-ui', 'chip')
         chip.textContent = 'fork'
         chip.style.cssText = 'font-size:10px;line-height:16px;opacity:0.65;padding:0 5px;margin-left:6px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);white-space:nowrap;flex:0 0 auto;'
         return chip
+      }
+      function makeBell() {
+        const wrap = document.createElement('span')
+        wrap.setAttribute('data-sdf-fx', 'dot')
+        wrap.title = '会话已完成（未查看）'
+        const svg = document.createElementNS(SVG_NS, 'svg')
+        svg.setAttribute('width', '14')
+        svg.setAttribute('height', '14')
+        svg.setAttribute('viewBox', '0 0 24 24')
+        svg.setAttribute('fill', 'none')
+        svg.setAttribute('stroke', 'currentColor')
+        svg.setAttribute('stroke-width', '2')
+        svg.setAttribute('stroke-linecap', 'round')
+        svg.setAttribute('stroke-linejoin', 'round')
+        const p1 = document.createElementNS(SVG_NS, 'path')
+        p1.setAttribute('d', 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9')
+        const p2 = document.createElementNS(SVG_NS, 'path')
+        p2.setAttribute('d', 'M13.73 21a2 2 0 0 1-3.46 0')
+        svg.appendChild(p1)
+        svg.appendChild(p2)
+        wrap.appendChild(svg)
+        return wrap
+      }
+
+      const ensureStyle = () => {
+        let st = document.querySelector('style[data-plugin-css="session-date-folders-effects"]')
+        if (!st) {
+          st = document.createElement('style')
+          st.setAttribute('data-plugin-css', 'session-date-folders-effects')
+          ;(document.head || document.documentElement).appendChild(st)
+        }
+        return st
       }
 
       const applyNow = () => {
@@ -1242,6 +1361,8 @@ window.__ModuleLoader__.load({
           const prefs = prefsStore.get()
           const links = prefs.links || {}
           const collapsed = prefs.collapsed || {}
+          const effect = prefs.runEffect || 'marquee'
+          const dotColor = /^#[0-9a-fA-F]{6}$/.test(prefs.doneDotColor || '') ? prefs.doneDotColor : '#22c55e'
 
           const hidden = []
           const seen = new Set()
@@ -1251,27 +1372,37 @@ window.__ModuleLoader__.load({
             }
           }
           for (const pid of Object.keys(links)) if (collapsed[pid]) walkHide(pid)
-          const rules = []
-          for (const id of hidden) rules.push('[data-row-key="session:' + id + '"]{display:none !important;}')
+
+          const cssParts = []
+          for (const id of hidden) cssParts.push('[data-row-key="session:' + id + '"]{display:none !important;}')
           for (const pid of Object.keys(links)) {
             for (const c of (links[pid] || [])) {
-              rules.push('[data-row-key="session:' + c + '"]{padding-inline-start:calc(var(--dsh-sidebar-row-padding,8px) + 18px) !important;}')
+              cssParts.push('[data-row-key="session:' + c + '"]{padding-inline-start:calc(var(--dsh-sidebar-row-padding,8px) + 18px) !important;}')
             }
           }
-          const css = rules.join('\n')
-          let styleEl = document.querySelector('style[data-plugin-css="session-date-folders-effects"]')
-          if (!styleEl) {
-            styleEl = document.createElement('style')
-            styleEl.setAttribute('data-plugin-css', 'session-date-folders-effects')
-            ;(document.head || document.documentElement).appendChild(styleEl)
-          }
-          if (lastCss !== css) { styleEl.textContent = css; lastCss = css }
+          cssParts.push(
+            '[data-sdf-fx="bar"] { position: absolute; left: 30px; right: 14px; bottom: 2px; height: 2px; border-radius: 2px; overflow: hidden; pointer-events: none; z-index: 2; }',
+            '.sdf-fx-inner { position: absolute; top: 0; bottom: 0; border-radius: 2px; }',
+            '.sdf-fx-marquee { width: 42%; background: linear-gradient(90deg, transparent, var(--dsw-alias-brand-primary), transparent); animation: sdf-marquee 1.3s linear infinite; }',
+            '@keyframes sdf-marquee { 0% { left: -42%; } 100% { left: 100%; } }',
+            '.sdf-fx-breath { left: 0; width: 100%; background: var(--dsw-alias-brand-primary); animation: sdf-breath 1.6s ease-in-out infinite; }',
+            '@keyframes sdf-breath { 0%, 100% { opacity: 0.25; box-shadow: 0 0 2px transparent; } 50% { opacity: 1; box-shadow: 0 0 8px var(--dsw-alias-brand-primary); } }',
+            '.sdf-fx-flow { width: 60%; background: linear-gradient(90deg, transparent, #7dd3fc, var(--dsw-alias-brand-primary), transparent); animation: sdf-marquee 0.9s linear infinite; }',
+            '.sdf-fx-neon { left: 0; width: 100%; background: linear-gradient(90deg, #22d3ee, #a78bfa, #f472b6, #22d3ee); background-size: 200% 100%; animation: sdf-neon 1.4s linear infinite; }',
+            '.sdf-fx-rainbow { left: 0; width: 100%; background: linear-gradient(90deg, #ef4444, #f59e0b, #22c55e, #3b82f6, #a855f7, #ef4444); background-size: 200% 100%; animation: sdf-neon 1.1s linear infinite; }',
+            '@keyframes sdf-neon { 0% { background-position: 0% 0; } 100% { background-position: 200% 0; } }',
+            '[data-sdf-fx="dot"] { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; margin-left: 6px; flex: 0 0 auto; pointer-events: none; }',
+          )
+          const css = cssParts.join('\n')
+          const st = ensureStyle()
+          if (lastCss !== css) { st.textContent = css; lastCss = css }
 
           const rowOf = (id) => {
             const rows = document.querySelectorAll('[data-row-key="session:' + id + '"]')
             return rows.length > 0 ? rows[0] : null
           }
           const keep = new Set()
+          const keepFx = new Set()
 
           for (const pid of Object.keys(links)) {
             const parentRow = rowOf(pid)
@@ -1318,8 +1449,73 @@ window.__ModuleLoader__.load({
             placeChildren(pid, parentRow)
           }
 
+          const rows = document.querySelectorAll('[data-row-key^="session:"]')
+          for (const row of rows) {
+            const key = row.getAttribute('data-row-key') || ''
+            const id = key.slice('session:'.length)
+            const isRunning = runState.running.has(id)
+            row.style.position = 'relative'
+            let bar = null
+            for (const ch of row.children) { if (ch.getAttribute('data-sdf-fx') === 'bar') { bar = ch; break } }
+            let bell = null
+            for (const ch of row.children) { if (ch.getAttribute('data-sdf-fx') === 'dot') { bell = ch; break } }
+            if (isRunning && effect !== 'off') {
+              if (!bar) {
+                bar = document.createElement('span')
+                bar.setAttribute('data-sdf-fx', 'bar')
+                const inner = document.createElement('span')
+                inner.setAttribute('data-sdf-fx-inner', '1')
+                bar.appendChild(inner)
+                row.appendChild(bar)
+              }
+              keepFx.add(bar)
+              const inner = bar.firstElementChild
+              if (inner) {
+                const cls = 'sdf-fx-inner sdf-fx-' + effect
+                if (inner.className !== cls) inner.className = cls
+              }
+              const titleEl = (() => {
+                for (const ch of row.children) {
+                  if (ch.getAttribute('data-sdf-fx')) continue
+                  if (ch.getAttribute('data-sdf-fork-ui')) continue
+                  const cls = typeof ch.className === 'string' ? ch.className : ''
+                  if (ch.tagName === 'SPAN' && /title/i.test(cls)) return ch
+                }
+                const spans = row.querySelectorAll(':scope > span')
+                return spans.length > 1 ? spans[1] : null
+              })()
+              if (titleEl) {
+                const left = titleEl.offsetLeft
+                const width = titleEl.offsetWidth || 80
+                const top = titleEl.offsetTop + titleEl.offsetHeight - 1
+                bar.style.left = left + 'px'
+                bar.style.width = width + 'px'
+                bar.style.right = 'auto'
+                bar.style.top = top + 'px'
+                bar.style.bottom = 'auto'
+              }
+              if (bell) bell.remove()
+            } else {
+              if (bar) bar.remove()
+              if (!isRunning && runState.unread.has(id)) {
+                if (!bell) {
+                  bell = makeBell()
+                  row.appendChild(bell)
+                }
+                bell.style.color = dotColor
+                bell.style.filter = 'drop-shadow(0 0 4px ' + dotColor + ')'
+                keepFx.add(bell)
+              } else if (bell) {
+                bell.remove()
+              }
+            }
+          }
+
           for (const el of document.querySelectorAll('[data-sdf-fork-ui]')) {
             if (!keep.has(el)) el.remove()
+          }
+          for (const el of document.querySelectorAll('[data-sdf-fx]')) {
+            if (!keepFx.has(el)) el.remove()
           }
           if (observer) observe()
         } catch (e) {
@@ -1330,11 +1526,17 @@ window.__ModuleLoader__.load({
       const schedule = () => {
         if (scheduled) return
         scheduled = true
-        setTimeout(applyNow, 40)
+        setTimeout(applyNow, 60)
       }
+      refreshRunEffects = schedule
       prefsStore.subscribe(schedule)
+      try { window.addEventListener('resize', schedule) } catch (e) { /* ignore */ }
       try {
-        observer = new MutationObserver(() => schedule())
+        observer = new MutationObserver((mutations) => {
+          for (const m of mutations) {
+            if (touchesSidebar(m)) { schedule(); break }
+          }
+        })
         observe()
       } catch (e) { /* ignore */ }
       schedule()
@@ -1417,113 +1619,6 @@ window.__ModuleLoader__.load({
       } catch (e) { /* ignore */ }
     }
 
-    // 运行中动效（跑马灯/呼吸灯/流光/霓虹/彩虹）+ 结束后末尾圆点（颜色可配）
-    function installRunEffects() {
-      if (typeof document === 'undefined') return
-      let scheduled = false
-      let observer = null
-      const observe = () => { try { observer.observe(document.body, { childList: true, subtree: true }) } catch (e) { /* ignore */ } }
-      const ensureStyle = () => {
-        let st = document.querySelector('style[data-plugin-css="session-date-folders-run-effects"]')
-        if (!st) {
-          st = document.createElement('style')
-          st.setAttribute('data-plugin-css', 'session-date-folders-run-effects')
-          st.textContent = [
-            '[data-sdf-fx="bar"] { position: absolute; left: 30px; right: 14px; bottom: 2px; height: 2px; border-radius: 2px; overflow: hidden; pointer-events: none; z-index: 2; }',
-            '.sdf-fx-inner { position: absolute; top: 0; bottom: 0; border-radius: 2px; }',
-            '.sdf-fx-marquee { width: 42%; background: linear-gradient(90deg, transparent, var(--dsw-alias-brand-primary), transparent); animation: sdf-marquee 1.3s linear infinite; }',
-            '@keyframes sdf-marquee { 0% { left: -42%; } 100% { left: 100%; } }',
-            '.sdf-fx-breath { left: 0; width: 100%; background: var(--dsw-alias-brand-primary); animation: sdf-breath 1.6s ease-in-out infinite; }',
-            '@keyframes sdf-breath { 0%, 100% { opacity: 0.25; box-shadow: 0 0 2px transparent; } 50% { opacity: 1; box-shadow: 0 0 8px var(--dsw-alias-brand-primary); } }',
-            '.sdf-fx-flow { width: 60%; background: linear-gradient(90deg, transparent, #7dd3fc, var(--dsw-alias-brand-primary), transparent); animation: sdf-marquee 0.9s linear infinite; }',
-            '.sdf-fx-neon { left: 0; width: 100%; background: linear-gradient(90deg, #22d3ee, #a78bfa, #f472b6, #22d3ee); background-size: 200% 100%; animation: sdf-neon 1.4s linear infinite; }',
-            '.sdf-fx-rainbow { left: 0; width: 100%; background: linear-gradient(90deg, #ef4444, #f59e0b, #22c55e, #3b82f6, #a855f7, #ef4444); background-size: 200% 100%; animation: sdf-neon 1.1s linear infinite; }',
-            '@keyframes sdf-neon { 0% { background-position: 0% 0; } 100% { background-position: 200% 0; } }',
-            '[data-sdf-fx="dot"] { width: 8px; height: 8px; border-radius: 50%; margin-left: 6px; flex: 0 0 auto; box-shadow: 0 0 6px currentColor; pointer-events: none; }',
-          ].join('\n')
-          ;(document.head || document.documentElement).appendChild(st)
-        }
-      }
-      const applyNow = () => {
-        scheduled = false
-        try {
-          if (observer) observer.disconnect()
-          ensureStyle()
-          const prefs = prefsStore.get()
-          const effect = prefs.runEffect || 'marquee'
-          const dotColor = /^#[0-9a-fA-F]{6}$/.test(prefs.doneDotColor || '') ? prefs.doneDotColor : '#22c55e'
-          const rows = document.querySelectorAll('[data-row-key^="session:"]')
-          for (const row of rows) {
-            const key = row.getAttribute('data-row-key') || ''
-            const id = key.slice('session:'.length)
-            const isRunning = runState.running.has(id)
-            row.style.position = 'relative'
-            let bar = null
-            for (const ch of row.children) { if (ch.getAttribute('data-sdf-fx') === 'bar') { bar = ch; break } }
-            let dot = null
-            for (const ch of row.children) { if (ch.getAttribute('data-sdf-fx') === 'dot') { dot = ch; break } }
-            const findTitle = () => {
-              for (const ch of row.children) {
-                if (ch.getAttribute('data-sdf-fx')) continue
-                const cls = typeof ch.className === 'string' ? ch.className : ''
-                if (ch.tagName === 'SPAN' && /title/i.test(cls)) return ch
-              }
-              const spans = row.querySelectorAll(':scope > span')
-              return spans.length > 1 ? spans[1] : null
-            }
-            if (isRunning && effect !== 'off') {
-              if (!bar) {
-                bar = document.createElement('span')
-                bar.setAttribute('data-sdf-fx', 'bar')
-                const inner = document.createElement('span')
-                inner.setAttribute('data-sdf-fx-inner', '1')
-                bar.appendChild(inner)
-                row.appendChild(bar)
-              }
-              const inner = bar.firstElementChild
-              if (inner) {
-                const cls = 'sdf-fx-inner sdf-fx-' + effect
-                if (inner.className !== cls) inner.className = cls
-              }
-              const titleEl = findTitle()
-              if (titleEl) {
-                const left = titleEl.offsetLeft
-                const width = titleEl.offsetWidth || 80
-                const top = titleEl.offsetTop + titleEl.offsetHeight - 1
-                bar.style.left = left + 'px'
-                bar.style.width = width + 'px'
-                bar.style.right = 'auto'
-                bar.style.top = top + 'px'
-                bar.style.bottom = 'auto'
-              }
-              if (dot) dot.remove()
-            } else {
-              if (bar) bar.remove()
-              if (!isRunning && runState.unread.has(id)) {
-                if (!dot) {
-                  dot = document.createElement('span')
-                  dot.setAttribute('data-sdf-fx', 'dot')
-                  dot.title = '会话已完成（未查看）'
-                  row.appendChild(dot)
-                }
-                dot.style.background = dotColor
-                dot.style.color = dotColor
-              } else if (dot) {
-                dot.remove()
-              }
-            }
-          }
-          if (observer) observe()
-        } catch (e) { if (observer) observe() }
-      }
-      const schedule = () => { if (scheduled) return; scheduled = true; setTimeout(applyNow, 50) }
-      refreshRunEffects = schedule
-      prefsStore.subscribe(schedule)
-      try { window.addEventListener('resize', schedule) } catch (e) { /* ignore */ }
-      try { observer = new MutationObserver(() => schedule()); observe() } catch (e) { /* ignore */ }
-      schedule()
-    }
-
     return {
       // `slots` is required; `configForms` is optional — a deployment without the
       // settings UI still loads this plugin, and the settings page/dock simply hide.
@@ -1540,8 +1635,7 @@ window.__ModuleLoader__.load({
             try { workspaceApi = scope.uiWorkspace || (scope.get && scope.get('uiWorkspace')) || workspaceApi } catch (e) { /* ignore */ }
           })
         } catch (e) { /* ignore */ }
-        installForkDom()
-        installRunEffects()
+        installSidebarFx()
         installSoundWatcher(ctx)
         ctx.inject(['sessions'], (scope) => {
           try {
@@ -1600,6 +1694,9 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register({
           name: 'conversation.chat.user-actions', id: 'session-date-folders-rewind-user', order: 30,
         }, (props) => h(RewindAction, props)))
+        ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register({
+          name: 'conversation.chat.user-actions', id: 'session-date-folders-fork-user', order: 31,
+        }, (props) => h(ForkHereAction, props)))
 
         // 4) 会话右键菜单：一级「打开会话文件夹」+ 一级「重命名文件夹 ›」二级菜单
         //    （用会话标题命名 / 自定义命名… / 取消标题命名）。

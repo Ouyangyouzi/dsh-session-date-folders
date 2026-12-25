@@ -605,6 +605,39 @@ export function apply(ctx, config) {
     return { ok: true, sessionId: childId, sourceSessionId: sid, atSeq }
   }
 
+  /** 从某条消息处分叉：包含该消息（截断到该消息的 seq）生成新会话。 */
+  async function forkFromMessage(sessionId, messageId) {
+    const sid = String(sessionId ?? '')
+    const mid = String(messageId ?? '')
+    if (!sid || !mid) return { ok: false, error: '无效的会话或消息' }
+    let session
+    try { session = ctx.get('sessions')?.get?.(sid) } catch { session = undefined }
+    if (!session) return { ok: false, error: '请先打开这个会话。' }
+    let events = []
+    try { events = session.snapshotEvents ? session.snapshotEvents() : (session.events || []) } catch { events = [] }
+    let targetSeq = -1
+    for (const ev of events) {
+      if (!ev || typeof ev.seq !== 'number') continue
+      if (ev.type === 'user/message' && ev.data && ev.data.id === mid) { targetSeq = ev.seq; break }
+      if (ev.type === 'assistant/message' && ev.data && ev.data.message && ev.data.message.id === mid) { targetSeq = ev.seq; break }
+    }
+    if (targetSeq < 0) return { ok: false, error: '没有找到这条消息。' }
+    const controller = ctx.get('sessionController')
+    if (!controller || typeof controller.fork !== 'function') {
+      return { ok: false, error: '当前环境不支持分叉（缺少 sessionController）。' }
+    }
+    let result
+    try {
+      result = await controller.fork({ sessionId: sid, atSeq: targetSeq })
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) }
+    }
+    const childId = result && result.sessionId
+    if (!childId) return { ok: false, error: '分叉失败。' }
+    ctx.logger?.info?.(`session-date-folders: 从消息 seq ${targetSeq} 分叉会话 ${sid} -> ${childId}`)
+    return { ok: true, sessionId: childId, sourceSessionId: sid, atSeq: targetSeq }
+  }
+
   // ── 偏好操作：提示音 / 分叉会话折叠 ─────────────────────────────────────
   async function prefsGet() {
     const prefs = await loadPrefs()
@@ -714,6 +747,7 @@ export function apply(ctx, config) {
           else if (body.op === 'open') result = openSessionFolder(body.sessionId)
           else if (body.op === 'delete-folder') result = await deleteSessionFolder(body.sessionId)
           else if (body.op === 'rewind') result = await rewindToMessage(body.sessionId, body.messageId)
+          else if (body.op === 'fork-here') result = await forkFromMessage(body.sessionId, body.messageId)
           else if (body.op === 'prefs-get') result = await prefsGet()
           else if (body.op === 'sound-set') result = await soundSet(body.value)
           else if (body.op === 'run-effect-set') result = await runEffectSet(body.value)
