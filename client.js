@@ -1635,25 +1635,22 @@ window.__ModuleLoader__.load({
             btn.title = isCollapsed ? T.forkExpand : T.forkCollapse
             btn.setAttribute('aria-label', (isCollapsed ? T.forkExpand : T.forkCollapse) + ' (' + kids.length + ')')
 
-            const placeChildren = (parentId, prevSibling) => {
-              let prev = prevSibling
+            // �����ⲿ�ᶯ React �������нڵ㣺ֻ�����зֲ��ӻỰ�м� fork ��ǡ�
+            const markChildren = (parentId) => {
               for (const cid of (links[parentId] || [])) {
                 const row = rowOf(cid)
                 if (row) {
-                  if (row.previousElementSibling !== prev) prev.insertAdjacentElement('afterend', row)
                   let chip = null
                   for (const child of row.children) {
                     if (child.getAttribute('data-sdf-fork-ui') === 'chip') { chip = child; break }
                   }
                   if (!chip) { chip = makeChip(); row.appendChild(chip) }
                   keep.add(chip)
-                  prev = row
                 }
-                prev = placeChildren(cid, prev)
+                markChildren(cid)
               }
-              return prev
             }
-            placeChildren(pid, parentRow)
+            markChildren(pid)
           }
 
           const rows = document.querySelectorAll('[data-row-key^="session:"]')
