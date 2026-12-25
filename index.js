@@ -346,6 +346,16 @@ export function apply(ctx, config) {
   const redirected = new WeakSet()
   // 每个会话已回收的源路径，避免重复处理。
   const swept = new WeakMap()
+  // 后台权威的运行状态快照：由 SessionController 的 api-session/status 事件更新。
+  const runningSessions = new Map()
+  try {
+    ctx.on('api-session/status', (sessionId, running) => {
+      const id = String(sessionId ?? '')
+      if (!id) return
+      if (running === true) runningSessions.set(id, true)
+      else runningSessions.delete(id)
+    }, { global: true })
+  } catch (e) { /* ignore */ }
 
   ctx.logger?.info?.(`session-date-folders: plugin activated (naming=${naming}, strategy=${strategy})`)
 
@@ -749,6 +759,7 @@ export function apply(ctx, config) {
           else if (body.op === 'rewind') result = await rewindToMessage(body.sessionId, body.messageId)
           else if (body.op === 'fork-here') result = await forkFromMessage(body.sessionId, body.messageId)
           else if (body.op === 'prefs-get') result = await prefsGet()
+          else if (body.op === 'running-get') result = { ok: true, running: [...runningSessions.keys()] }
           else if (body.op === 'sound-set') result = await soundSet(body.value)
           else if (body.op === 'run-effect-set') result = await runEffectSet(body.value)
           else if (body.op === 'dot-color-set') result = await dotColorSet(body.value)

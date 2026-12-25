@@ -1546,15 +1546,15 @@ window.__ModuleLoader__.load({
 
     // Direct sound watcher: api-session/status events + uiSession.sessionStatus fallback.
     function installSoundWatcher(ctx) {
-      const running = new Map()
       const observeRunning = (sessionId, isRunning) => {
         const id = String(sessionId)
-        const prev = running.get(id)
-        running.set(id, isRunning)
-        if (isRunning === true) runState.running.add(id)
-        else if (isRunning === false) runState.running.delete(id)
+        if (!id || (isRunning !== true && isRunning !== false)) return
+        const wasRunning = runState.running.has(id)
+        if (isRunning) runState.running.add(id)
+        else runState.running.delete(id)
+        if (wasRunning === isRunning) return
         try { if (refreshRunEffects) refreshRunEffects() } catch (e) { /* ignore */ }
-        if (prev === true && isRunning === false) {
+        if (wasRunning && isRunning === false) {
           const snd = prefsStore.get().sound
           if (snd && snd !== 'off') playSound(snd)
         }
@@ -1620,6 +1620,29 @@ window.__ModuleLoader__.load({
             if (typeof off === 'function' && typeof scope.effect === 'function') scope.effect(() => off)
           } catch (e) { /* ignore */ }
         })
+      } catch (e) { /* ignore */ }
+      // Host-authoritative running snapshot polling as a final safety net.
+      let hostSeen = new Set()
+      const pollRunning = async () => {
+        try {
+          const data = await postApi({ op: 'running-get' })
+          if (!data || !Array.isArray(data.running)) return
+          const hostSet = new Set(data.running.map(String))
+          for (const id of hostSet) {
+            hostSeen.add(id)
+            if (!runState.running.has(id)) observeRunning(id, true)
+          }
+          for (const id of Array.from(runState.running)) {
+            if (!hostSet.has(id) && hostSeen.has(id)) observeRunning(id, false)
+          }
+        } catch (e) { /* ignore */ }
+      }
+      try {
+        pollRunning()
+        const timer = setInterval(pollRunning, 500)
+        if (typeof window !== 'undefined' && window.addEventListener) {
+          window.addEventListener('beforeunload', () => { try { clearInterval(timer) } catch (e) { /* ignore */ } })
+        }
       } catch (e) { /* ignore */ }
     }
 
