@@ -632,13 +632,8 @@ export function apply(ctx, config) {
       const datePrefix = createdAt ? datePrefixFromCreatedAt(createdAt) : null
       const existing = await findSessionFolderUnderRoot(root, datePrefix, known)
       if (existing) return { ok: true, folder: existing }
-      if (datePrefix) {
-        try {
-          const folder = await uniqueFolder(root, datePrefix)
-          return { ok: true, folder: folder }
-        } catch { /* ignore */ }
-      }
-      return { ok: true, folder: root }
+      // 绝不为此新建空文件夹：没有就如实告知。
+      return { ok: false, error: '无会话文件夹' }
     }
     if (current) return { ok: true, folder: current }
     return { ok: false, error: '找不到这个会话的文件夹。' }

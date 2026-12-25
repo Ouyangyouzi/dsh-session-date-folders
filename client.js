@@ -1340,6 +1340,33 @@ window.__ModuleLoader__.load({
       }, bellSvg(color, 13))
     }
 
+    let toastText = null
+    function showToast(message) {
+      try {
+        if (typeof document === 'undefined') return
+        let el = document.getElementById('sdf-toast')
+        if (!el) {
+          el = document.createElement('div')
+          el.id = 'sdf-toast'
+          el.style.cssText = 'position:fixed;left:50%;bottom:36px;transform:translateX(-50%);z-index:99999;padding:8px 16px;border-radius:10px;font-size:13px;line-height:1.4;background:var(--dsw-alias-bg-overlay,#2a2a2a);color:var(--dsw-alias-label-primary,#fff);box-shadow:0 4px 16px rgba(0,0,0,.35);pointer-events:none;opacity:0;transition:opacity .15s;'
+          ;(document.body || document.documentElement).appendChild(el)
+        }
+        el.textContent = message
+        el.style.opacity = '1'
+        clearTimeout(showToast._t)
+        showToast._t = setTimeout(() => { try { el.style.opacity = '0' } catch (e) { /* ignore */ } }, 1800)
+      } catch (e) { /* ignore */ }
+    }
+    async function openSessionFolderWithToast(sessionId) {
+      try {
+        const res = await postApi({ op: 'open', sessionId })
+        if (res && res.ok === false) { showToast(res.error || '无会话文件夹'); return }
+      } catch (err) {
+        const msg = String((err && err.message) || err || '')
+        showToast(msg.includes('无会话文件夹') ? '无会话文件夹' : (T.menuOpenFail + (msg ? '：' + msg : '')))
+      }
+    }
+
     let lastPrefsRefreshAt = 0
     function refreshPrefsThrottled() {
       const now = Date.now()
@@ -1355,10 +1382,7 @@ window.__ModuleLoader__.load({
       const onClick = async (e) => {
         e.preventDefault()
         e.stopPropagation()
-        try { await postApi({ op: 'open', sessionId }) }
-        catch (err) {
-          try { if (typeof window.alert === 'function') window.alert(T.menuOpenFail + '：' + ((err && err.message) || err)) } catch (e2) { /* ignore */ }
-        }
+        await openSessionFolderWithToast(sessionId)
       }
       return h('button', {
         type: 'button',
@@ -1866,7 +1890,7 @@ window.__ModuleLoader__.load({
         //    （用会话标题命名 / 自定义命名… / 取消标题命名）。
         ctx.inject(['contextMenus'], (scope) => {
           const renameTo = (sessionId, name) => postApi({ op: 'rename', sessionId, name })
-          const openFolder = (sessionId) => postApi({ op: 'open', sessionId })
+          const openFolder = (sessionId) => openSessionFolderWithToast(sessionId)
           scope.effect(() => scope.contextMenus.register({
             id: 'session-date-folders.session-menu',
             target: 'session',
