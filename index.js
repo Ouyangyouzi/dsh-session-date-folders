@@ -22,7 +22,7 @@
  * 文件夹命名可配置：日期时间戳（默认）或会话标题；标题为空时退回日期戳。
  */
 
-import { mkdir, readdir, stat, rename, copyFile, unlink, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdir, readdir, stat, rename, copyFile, unlink, readFile, writeFile, rm, rmdir } from 'node:fs/promises'
 import { resolve as resolvePath, dirname, join, basename, extname } from 'node:path'
 import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
@@ -410,6 +410,33 @@ export function apply(ctx, config) {
     await rememberFolder(session.id, folder)
     ctx.logger?.info?.(`session-date-folders: Session ${String(session.id)} now writes in ${folder}`)
     return folder
+  }
+
+  /**
+   * 回合结束时清理空会话文件夹：如果本会话文件夹里什么都没留下，就删除空文件夹、
+   * 把工作目录退回工作区根目录并清掉映射；以后真有内容产出时再重新新建。
+   */
+  async function cleanupEmptySessionFolder(agent, session) {
+    try {
+      const root = originalRoot(session)
+      if (!root) return
+      const current = ctx.workingDirectory.get(session)
+      if (!current || resolvePath(current) === resolvePath(root)) return
+      let entries
+      try { entries = await readdir(current) } catch { return }
+      if (entries.length > 0) return
+      await rmdir(current)
+      await ctx.workingDirectory.set(agent, root)
+      try { redirected.delete(session) } catch { /* ignore */ }
+      const prefs = await loadPrefs()
+      if (prefs.folders && prefs.folders[session.id]) {
+        delete prefs.folders[session.id]
+        await savePrefs()
+      }
+      ctx.logger?.info?.(`session-date-folders: 会话 ${String(session.id)} 本回合未产出内容，已移除空文件夹 ${current} 并退回工作区根目录`)
+    } catch (error) {
+      ctx.logger?.warn?.(`session-date-folders: 清理空文件夹失败：${String(error && error.message ? error.message : error)}`)
+    }
   }
 
   /**
@@ -824,7 +851,6 @@ export function apply(ctx, config) {
 
       const session = sessionOf(agent)
       if (!session) return next()
-      if (redirected.has(session)) return next()
 
       const root = originalRoot(session)
       const current = ctx.workingDirectory.get(session)
@@ -861,6 +887,7 @@ export function apply(ctx, config) {
       if (!agent || !session) return
       if (isSubagent(session)) return // 子会话不单独建文件夹
       await sweepOutputs(agent, session)
+      await cleanupEmptySessionFolder(agent, session)
     } catch (error) {
       ctx.logger?.warn?.(`session-date-folders: 回合结束回收失败：${String(error && error.message ? error.message : error)}`)
     }
