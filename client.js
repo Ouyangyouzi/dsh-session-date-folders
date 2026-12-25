@@ -39,6 +39,11 @@ window.__ModuleLoader__.load({
       menuCustom: '自定义命名…',
       menuClearTitle: '取消标题命名（只保留日期）',
       menuFail: '重命名文件夹失败',
+      menuCleanup: '删除与清理',
+      menuDeleteSession: '删除会话（移到回收站）',
+      menuDeleteSessionFolder: '删除会话并删除文件夹',
+      menuDeleteFolderOnly: '仅删除会话文件夹',
+      menuDeleteFail: '删除失败',
       dlgTitle: '重命名会话文件夹',
       dlgIntro: '给这个会话的文件夹起个名字。日期会自动保留在名字后面，例如「名字-日期」。',
       dlgNameLabel: '文件夹名字',
@@ -253,6 +258,29 @@ window.__ModuleLoader__.load({
     }
     async function saveDeleteFolder(v) {
       try { applyPrefs(await postApi({ op: 'delete-folder-set', value: v })) } catch (e) { /* ignore */ }
+    }
+    async function deleteFolderOnly(sessionId) {
+      await postApi({ op: 'delete-folder', sessionId })
+      await refreshPrefs()
+    }
+    async function trashSession(sessionId) {
+      const res = await fetch('/dsh-archive-trash', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'delete', sessionIds: [sessionId] }),
+      })
+      let data = {}
+      try { data = await res.json() } catch (e) { /* ignore */ }
+      if (!res.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || ('删除会话失败 HTTP ' + (res && res.status)))
+      }
+      const moved = Array.isArray(data.moved) ? data.moved : []
+      if (moved.length > 0 && !moved.includes(sessionId)) throw new Error('删除会话失败')
+      if (Array.isArray(data.failed) && data.failed.some((f) => f && f.sessionId === sessionId)) throw new Error('删除会话失败')
+    }
+    async function deleteSessionAndFolder(sessionId) {
+      try { await deleteFolderOnly(sessionId) } catch (e) { /* 没文件夹也继续删会话 */ }
+      await trashSession(sessionId)
     }
     // Unlock HTML audio playback on the first user gesture (silent clip), so
     // completion sounds are allowed later without requiring another click.
@@ -1027,7 +1055,9 @@ window.__ModuleLoader__.load({
             btn.type = 'button'
             btn.textContent = isCollapsed ? '▸' : '▾'
             btn.title = isCollapsed ? T.forkExpand : T.forkCollapse
-            btn.style.cssText = 'width:16px;height:16px;padding:0;border:none;background:transparent;color:inherit;cursor:pointer;font-size:10px;line-height:1;opacity:0.8;'
+            btn.style.cssText = 'width:24px;height:24px;padding:0;border:none;border-radius:6px;background:transparent;color:inherit;cursor:pointer;font-size:16px;line-height:24px;opacity:0.85;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;'
+            btn.addEventListener('mouseenter', () => { btn.style.background = 'var(--dsw-alias-bg-layer-2)' })
+            btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent' })
             btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); toggleFork(pid, !isCollapsed) })
             wrap.appendChild(btn)
             parentRow.appendChild(wrap)
@@ -1223,6 +1253,30 @@ window.__ModuleLoader__.load({
                   ],
                 },
               ]
+              actions.push({
+                id: 'cleanup-folder',
+                label: T.menuCleanup,
+                children: [
+                  {
+                    id: 'delete-session',
+                    label: T.menuDeleteSession,
+                    failureLabel: T.menuDeleteFail,
+                    run: () => trashSession(target.sessionId),
+                  },
+                  {
+                    id: 'delete-session-and-folder',
+                    label: T.menuDeleteSessionFolder,
+                    failureLabel: T.menuDeleteFail,
+                    run: () => deleteSessionAndFolder(target.sessionId),
+                  },
+                  {
+                    id: 'delete-folder-only',
+                    label: T.menuDeleteFolderOnly,
+                    failureLabel: T.menuDeleteFail,
+                    run: () => deleteFolderOnly(target.sessionId),
+                  },
+                ],
+              })
               const st = prefsStore.get()
               const kids = (st.links || {})[target.sessionId] || []
               if (kids.length > 0) {

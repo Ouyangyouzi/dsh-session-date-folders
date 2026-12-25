@@ -519,6 +519,51 @@ export function apply(ctx, config) {
     return { ok: true, folder: located.folder }
   }
 
+  /** 仅删除该会话在磁盘上的文件夹（会话保留）。 */
+  async function deleteSessionFolder(sessionId) {
+    const id = String(sessionId ?? '')
+    if (!id) return { ok: false, error: '无效的会话' }
+    let agent
+    try { agent = ctx.get('agents')?.get?.(id) } catch { agent = undefined }
+    const session = sessionOf(agent)
+    let folder = null
+    let root = null
+    if (agent && session) {
+      root = originalRoot(session)
+      const cur = ctx.workingDirectory.get(session)
+      if (root && cur && resolvePath(cur) !== resolvePath(root)) folder = cur
+    }
+    if (!folder) {
+      const prefs = await loadPrefs()
+      folder = prefs.folders[id] || null
+    }
+    if (!folder) return { ok: false, error: '这个会话没有可删除的文件夹。' }
+    if (root && resolvePath(folder) === resolvePath(root)) return { ok: false, error: '不会删除工作区根目录。' }
+    const prefs = await loadPrefs()
+    try {
+      const st = await stat(folder)
+      if (!st.isDirectory()) return { ok: false, error: '目标不是文件夹。' }
+      await rm(folder, { recursive: true, force: true })
+    } catch (error) {
+      if (!(error && error.code === 'ENOENT')) {
+        return { ok: false, error: String(error && error.message ? error.message : error) }
+      }
+    }
+    // 如果会话还活着并指向被删掉的文件夹，把工作目录退回原工作区根目录。
+    if (agent && session && root) {
+      try {
+        const cur = ctx.workingDirectory.get(session)
+        if (cur && resolvePath(cur) === resolvePath(folder)) await ctx.workingDirectory.set(agent, root)
+      } catch { /* ignore */ }
+    }
+    if (prefs.folders[id]) {
+      delete prefs.folders[id]
+      await savePrefs()
+    }
+    ctx.logger?.info?.(`session-date-folders: 已删除会话 ${id} 的文件夹 ${folder}`)
+    return { ok: true, folder }
+  }
+
   // ── 偏好操作：提示音 / 分叉会话折叠 ─────────────────────────────────────
   async function prefsGet() {
     const prefs = await loadPrefs()
@@ -610,6 +655,7 @@ export function apply(ctx, config) {
           if (body.op === 'info') result = folderInfo(body.sessionId)
           else if (body.op === 'rename') result = await renameSessionFolder(body.sessionId, body.name)
           else if (body.op === 'open') result = openSessionFolder(body.sessionId)
+          else if (body.op === 'delete-folder') result = await deleteSessionFolder(body.sessionId)
           else if (body.op === 'prefs-get') result = await prefsGet()
           else if (body.op === 'sound-set') result = await soundSet(body.value)
           else if (body.op === 'volume-set') result = await volumeSet(body.value)
