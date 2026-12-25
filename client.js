@@ -971,6 +971,149 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // Direct DOM fork folding: reorder child rows under their parent, show a
+    // "fork N" badge + toggle, and hide collapsed descendants via injected CSS.
+    function installForkDom() {
+      if (typeof document === 'undefined') return
+      let scheduled = false
+      let observer = null
+      const observe = () => {
+        try { observer.observe(document.body, { childList: true, subtree: true }) } catch (e) { /* ignore */ }
+      }
+      const applyNow = () => {
+        scheduled = false
+        try {
+          if (observer) observer.disconnect()
+          const prefs = prefsStore.get()
+          const links = prefs.links || {}
+          const collapsed = prefs.collapsed || {}
+          const hidden = []
+          const seen = new Set()
+          const walkHide = (id) => {
+            for (const c of (links[id] || [])) {
+              if (!seen.has(c)) { seen.add(c); hidden.push(c); walkHide(c) }
+            }
+          }
+          for (const pid of Object.keys(links)) if (collapsed[pid]) walkHide(pid)
+          const rules = []
+          for (const id of hidden) rules.push(`[data-row-key="session:${id}"]{display:none !important;}`)
+          for (const pid of Object.keys(links)) {
+            for (const c of (links[pid] || [])) {
+              rules.push(`[data-row-key="session:${c}"]{padding-inline-start:calc(var(--dsh-sidebar-row-padding,8px) + 18px) !important;}`)
+            }
+          }
+          let styleEl = document.querySelector('style[data-plugin-css="session-date-folders-effects"]')
+          if (!styleEl) {
+            styleEl = document.createElement('style')
+            styleEl.setAttribute('data-plugin-css', 'session-date-folders-effects')
+            ;(document.head || document.documentElement).appendChild(styleEl)
+          }
+          styleEl.textContent = rules.join('\n')
+
+          document.querySelectorAll('[data-sdf-fork-ui]').forEach((n) => n.remove())
+          const rowOf = (id) => {
+            const rows = document.querySelectorAll(`[data-row-key="session:${id}"]`)
+            return rows.length > 0 ? rows[0] : null
+          }
+          for (const pid of Object.keys(links)) {
+            const parentRow = rowOf(pid)
+            const kids = links[pid] || []
+            if (!parentRow || kids.length === 0) continue
+            const isCollapsed = !!collapsed[pid]
+            const wrap = document.createElement('span')
+            wrap.setAttribute('data-sdf-fork-ui', '1')
+            wrap.style.cssText = 'display:inline-flex;align-items:center;gap:4px;margin-left:6px;flex:0 0 auto;'
+            const btn = document.createElement('button')
+            btn.type = 'button'
+            btn.textContent = isCollapsed ? '▸' : '▾'
+            btn.title = isCollapsed ? T.forkExpand : T.forkCollapse
+            btn.style.cssText = 'width:16px;height:16px;padding:0;border:none;background:transparent;color:inherit;cursor:pointer;font-size:10px;line-height:1;opacity:0.8;'
+            btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); toggleFork(pid, !isCollapsed) })
+            const badge = document.createElement('span')
+            badge.textContent = 'fork ' + kids.length
+            badge.style.cssText = 'font-size:10px;line-height:16px;opacity:0.65;padding:0 4px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);white-space:nowrap;'
+            wrap.appendChild(btn)
+            wrap.appendChild(badge)
+            parentRow.appendChild(wrap)
+
+            const placeChildren = (parentId, prevSibling) => {
+              let prev = prevSibling
+              for (const cid of (links[parentId] || [])) {
+                const row = rowOf(cid)
+                if (row) {
+                  if (row.previousElementSibling !== prev) prev.insertAdjacentElement('afterend', row)
+                  prev = row
+                }
+                prev = placeChildren(cid, prev)
+              }
+              return prev
+            }
+            placeChildren(pid, parentRow)
+          }
+          if (observer) observe()
+        } catch (e) { if (observer) observe() }
+      }
+      const schedule = () => {
+        if (scheduled) return
+        scheduled = true
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(applyNow)
+        else setTimeout(applyNow, 50)
+      }
+      prefsStore.subscribe(schedule)
+      try {
+        observer = new MutationObserver(() => schedule())
+        observe()
+      } catch (e) { /* ignore */ }
+      schedule()
+    }
+
+    // Direct sound watcher: api-session/status events + uiSession.sessionStatus fallback.
+    function installSoundWatcher(ctx) {
+      const running = new Map()
+      const observeRunning = (sessionId, isRunning) => {
+        const id = String(sessionId)
+        const prev = running.get(id)
+        running.set(id, isRunning)
+        if (prev === true && isRunning === false) {
+          const snd = prefsStore.get().sound
+          if (snd && snd !== 'off') playSound(snd)
+        }
+      }
+      try {
+        ctx.inject(['remote'], (scope) => {
+          try {
+            const remote = scope.remote || (typeof scope.get === 'function' ? scope.get('remote') : undefined)
+            if (!remote || typeof remote.$on !== 'function') return
+            const off = remote.$on('api-session/status', (sessionId, isRunning) => observeRunning(sessionId, isRunning))
+            if (typeof off === 'function' && typeof scope.effect === 'function') scope.effect(() => off)
+          } catch (e) { /* ignore */ }
+        })
+      } catch (e) { /* ignore */ }
+      try {
+        ctx.inject(['uiSession'], (scope) => {
+          try {
+            const status = scope.uiSession && scope.uiSession.sessionStatus
+            if (!status || typeof status.subscribe !== 'function') return
+            const prev = new Map()
+            const update = () => {
+              const snap = status.getSnapshot ? status.getSnapshot() : null
+              if (!snap || typeof snap.forEach !== 'function') return
+              snap.forEach((st, id) => {
+                const now = st ? st.running : undefined
+                if (prev.get(id) !== now) {
+                  prev.set(id, now)
+                  if (now === true || now === false) observeRunning(id, now)
+                }
+              })
+            }
+            update()
+            const off = status.subscribe(update)
+            if (typeof off === 'function' && typeof scope.effect === 'function') scope.effect(() => off)
+          } catch (e) { /* ignore */ }
+        })
+      } catch (e) { /* ignore */ }
+    }
+
     return {
       // `slots` is required; `configForms` is optional — a deployment without the
       // settings UI still loads this plugin, and the settings page/dock simply hide.
@@ -978,6 +1121,8 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         // Load prefs (sound + fork links) and record ordinary forks.
         void refreshPrefs()
+        installForkDom()
+        installSoundWatcher(ctx)
         ctx.inject(['sessions'], (scope) => {
           try {
             const svc = (typeof scope.get === 'function' ? scope.get('sessions') : scope.sessions) || scope.sessions
@@ -1030,21 +1175,6 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: 'session-date-folders-rename-dialog', order: 60,
         }, () => h(RenameDialog, {})))
-
-        // 3.6) Fork folding styles + completion-sound watcher.
-        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-          name: 'shell.overlay', id: 'session-date-folders-effects', order: 61,
-        }, (props) => h(SessionEffects, props)))
-
-        // 3.7) Fork toggle in the leading cell of a session row (only rows with fork children).
-        ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({
-          name: 'sidebar.session.row.leading', id: 'session-date-folders-fork-toggle', order: 5,
-        }, (props) => h(ForkToggle, props)))
-
-        // 3.8) "fork N" badge after the time label.
-        ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
-          name: 'sidebar.session.row.trailing', id: 'session-date-folders-fork-badge', order: 5,
-        }, (props) => h(ForkBadge, props)))
 
         // 4) 会话右键菜单：一级「打开会话文件夹」+ 一级「重命名文件夹 ›」二级菜单
         //    （用会话标题命名 / 自定义命名… / 取消标题命名）。
