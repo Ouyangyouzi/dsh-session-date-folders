@@ -1935,17 +1935,6 @@ window.__ModuleLoader__.load({
                   },
                 ],
               })
-              const st = prefsStore.get()
-              const kids = (st.links || {})[target.sessionId] || []
-              if (kids.length > 0) {
-                const collapsed = !!(st.collapsed || {})[target.sessionId]
-                actions.push({
-                  id: 'toggle-fork',
-                  label: collapsed ? T.forkMenuExpand : T.forkMenuCollapse,
-                  failureLabel: T.forkTitle,
-                  run: () => toggleFork(target.sessionId, !collapsed),
-                })
-              }
               return actions
             },
           }), 'session-date-folders: session menu')
