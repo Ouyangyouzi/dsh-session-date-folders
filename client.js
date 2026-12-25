@@ -127,6 +127,61 @@ window.__ModuleLoader__.load({
     let workspaceApi = null
     const runState = { running: new Set(), unread: new Set() }
     let refreshRunEffects = null
+    let runningPollerStarted = false
+
+    // Single shared transition handler for running effects / bell / sound.
+    function applyRunningState(sessionId, isRunning) {
+      const id = String(sessionId)
+      if (!id || (isRunning !== true && isRunning !== false)) return
+      const wasRunning = runState.running.has(id)
+      if (isRunning) runState.running.add(id)
+      else runState.running.delete(id)
+      if (wasRunning === isRunning) return
+      if (!isRunning) {
+        // Immediate DOM cleanup so the bar vanishes even if a scheduled apply is delayed.
+        try {
+          const rows = document.querySelectorAll('[data-row-key="session:' + id + '"]')
+          for (const row of rows) {
+            for (const ch of Array.from(row.children)) {
+              if (ch.getAttribute && ch.getAttribute('data-sdf-fx') === 'bar') ch.remove()
+            }
+          }
+        } catch (e) { /* ignore */ }
+      }
+      try { if (refreshRunEffects) refreshRunEffects() } catch (e) { /* ignore */ }
+      if (wasRunning && isRunning === false) {
+        try {
+          const snd = prefsStore.get().sound
+          if (snd && snd !== 'off') playSound(snd)
+        } catch (e) { /* ignore */ }
+      }
+    }
+
+    // Host-authoritative running poller: api running snapshot beats every other source.
+    function installRunningPoller() {
+      if (runningPollerStarted) return
+      runningPollerStarted = true
+      const pollRunning = async () => {
+        try {
+          const data = await postApi({ op: 'running-get' })
+          if (!data || !Array.isArray(data.running)) return
+          const hostSet = new Set(data.running.map(String))
+          for (const id of hostSet) {
+            if (!runState.running.has(id)) applyRunningState(id, true)
+          }
+          for (const id of Array.from(runState.running)) {
+            if (!hostSet.has(id)) applyRunningState(id, false)
+          }
+        } catch (e) { /* ignore */ }
+      }
+      try {
+        pollRunning()
+        const timer = setInterval(pollRunning, 400)
+        if (typeof window !== 'undefined' && window.addEventListener) {
+          window.addEventListener('beforeunload', () => { try { clearInterval(timer) } catch (e) { /* ignore */ } })
+        }
+      } catch (e) { /* ignore */ }
+    }
 
     // ── Tiny shared store for the rename dialog (module-scoped) ────────────
     function createStore(initial) {
@@ -1546,19 +1601,7 @@ window.__ModuleLoader__.load({
 
     // Direct sound watcher: api-session/status events + uiSession.sessionStatus fallback.
     function installSoundWatcher(ctx) {
-      const observeRunning = (sessionId, isRunning) => {
-        const id = String(sessionId)
-        if (!id || (isRunning !== true && isRunning !== false)) return
-        const wasRunning = runState.running.has(id)
-        if (isRunning) runState.running.add(id)
-        else runState.running.delete(id)
-        if (wasRunning === isRunning) return
-        try { if (refreshRunEffects) refreshRunEffects() } catch (e) { /* ignore */ }
-        if (wasRunning && isRunning === false) {
-          const snd = prefsStore.get().sound
-          if (snd && snd !== 'off') playSound(snd)
-        }
-      }
+      const observeRunning = (sessionId, isRunning) => applyRunningState(sessionId, isRunning)
       try {
         ctx.inject(['remote'], (scope) => {
           try {
@@ -1621,29 +1664,6 @@ window.__ModuleLoader__.load({
           } catch (e) { /* ignore */ }
         })
       } catch (e) { /* ignore */ }
-      // Host-authoritative running snapshot polling as a final safety net.
-      let hostSeen = new Set()
-      const pollRunning = async () => {
-        try {
-          const data = await postApi({ op: 'running-get' })
-          if (!data || !Array.isArray(data.running)) return
-          const hostSet = new Set(data.running.map(String))
-          for (const id of hostSet) {
-            hostSeen.add(id)
-            if (!runState.running.has(id)) observeRunning(id, true)
-          }
-          for (const id of Array.from(runState.running)) {
-            if (!hostSet.has(id) && hostSeen.has(id)) observeRunning(id, false)
-          }
-        } catch (e) { /* ignore */ }
-      }
-      try {
-        pollRunning()
-        const timer = setInterval(pollRunning, 500)
-        if (typeof window !== 'undefined' && window.addEventListener) {
-          window.addEventListener('beforeunload', () => { try { clearInterval(timer) } catch (e) { /* ignore */ } })
-        }
-      } catch (e) { /* ignore */ }
     }
 
     return {
@@ -1663,6 +1683,7 @@ window.__ModuleLoader__.load({
           })
         } catch (e) { /* ignore */ }
         installSidebarFx()
+        installRunningPoller()
         installSoundWatcher(ctx)
         ctx.inject(['sessions'], (scope) => {
           try {
