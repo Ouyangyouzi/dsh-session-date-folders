@@ -90,6 +90,7 @@ window.__ModuleLoader__.load({
       dotLabel: '结束圆点颜色',
       dotHint: '会话回复结束后在末尾显示的圆点颜色',
       fxPreview: '结束圆点预览',
+      fxPreviewTitle: '效果预览',
       forkTitle: '分叉会话折叠',
       forkDesc: '在会话上点「分叉会话」后，分叉出来的会话会缩进显示在原会话下面（后面标记 fork），可以点箭头展开/收起。新分叉默认展开显示。',
       forkExpand: '展开分叉会话',
@@ -275,7 +276,50 @@ window.__ModuleLoader__.load({
         const vol = Number(prefsStore.get().volume)
         audio.volume = Number.isFinite(vol) ? Math.max(0, Math.min(1, vol)) : 0.8
         const p = audio.play()
-        if (p && typeof p.catch === 'function') p.catch(() => {})
+        if (p && typeof p.then === 'function') p.then(() => {}, () => playSynthFallback(kind))
+        else setTimeout(() => { try { if (audio.paused) playSynthFallback(kind) } catch (e) { /* ignore */ } }, 200)
+      } catch (e) { playSynthFallback(kind) }
+    }
+    let fallbackAudioCtx = null
+    function playSynthFallback(kind) {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext
+        if (!AC) return
+        if (!fallbackAudioCtx) fallbackAudioCtx = new AC()
+        if (fallbackAudioCtx.state === 'suspended') { try { fallbackAudioCtx.resume() } catch (e) { /* ignore */ } }
+        const volRaw = Number(prefsStore.get().volume)
+        const vol = Number.isFinite(volRaw) ? Math.max(0, Math.min(1, volRaw)) : 0.8
+        const segs = SOUND_SEGMENTS[kind] || SOUND_SEGMENTS.chime
+        const t0 = fallbackAudioCtx.currentTime
+        for (const seg of segs) {
+          const [freq, start, dur, opts] = seg
+          const o = opts || {}
+          const osc = fallbackAudioCtx.createOscillator()
+          const g = fallbackAudioCtx.createGain()
+          osc.type = 'sine'
+          osc.frequency.setValueAtTime(freq, t0 + start)
+          g.gain.setValueAtTime(0.0001, t0 + start)
+          g.gain.exponentialRampToValueAtTime(Math.max(0.0001, (o.gain || 0.6) * vol), t0 + start + 0.01)
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + start + dur)
+          osc.connect(g); g.connect(fallbackAudioCtx.destination)
+          osc.start(t0 + start); osc.stop(t0 + start + dur + 0.05)
+        }
+      } catch (e) { /* ignore */ }
+    }
+    if (typeof document !== 'undefined') {
+      const unlockSynth = () => {
+        try {
+          const AC = window.AudioContext || window.webkitAudioContext
+          if (!AC) return
+          if (!fallbackAudioCtx) fallbackAudioCtx = new AC()
+          if (fallbackAudioCtx.state === 'suspended') fallbackAudioCtx.resume().catch(() => {})
+        } catch (e) { /* ignore */ }
+        document.removeEventListener('pointerdown', unlockSynth, true)
+        document.removeEventListener('keydown', unlockSynth, true)
+      }
+      try {
+        document.addEventListener('pointerdown', unlockSynth, true)
+        document.addEventListener('keydown', unlockSynth, true)
       } catch (e) { /* ignore */ }
     }
     async function saveSound(val) {
@@ -1045,6 +1089,8 @@ window.__ModuleLoader__.load({
         try { applyPrefs(await postApi({ op: 'dot-color-set', value: val })) } catch (e) { /* ignore */ }
       }
       const dotColor = /^#[0-9a-fA-F]{6}$/.test(prefs.doneDotColor || '') ? prefs.doneDotColor : '#22c55e'
+      const currentFx = FX_OPTIONS.find(([v]) => v === (prefs.runEffect || 'marquee')) || FX_OPTIONS[1]
+      const currentFxLabel = currentFx[1] + ' ' + T[currentFx[2]]
       return h('div', {
         style: {
           border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 14,
@@ -1080,6 +1126,14 @@ window.__ModuleLoader__.load({
             style: { width: 44, height: 28, padding: 0, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 6, background: 'transparent', cursor: 'pointer' },
           }),
           h('span', { style: { fontSize: 12, opacity: 0.7 } }, dotColor),
+        ),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, padding: '12px 14px', borderRadius: 10, background: 'var(--dsw-alias-bg-layer-2)', border: '1px solid var(--dsw-alias-border-l1)' } },
+          h('div', { style: { fontSize: 13, fontWeight: 600 } }, T.fxPreviewTitle + '：' + currentFxLabel),
+          h('div', { style: { fontSize: 13, opacity: 0.85 } }, '会话标题'),
+          (prefs.runEffect || 'marquee') !== 'off'
+            ? h('div', { style: { position: 'relative', height: 2, borderRadius: 2, overflow: 'hidden' } },
+                h('span', { className: 'sdf-fx-inner sdf-fx-' + (prefs.runEffect || 'marquee') }))
+            : null,
         ),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10, background: 'var(--dsw-alias-bg-layer-2)' } },
           h('span', { style: { fontSize: 12, opacity: 0.8 } }, T.fxPreview),
@@ -1337,6 +1391,30 @@ window.__ModuleLoader__.load({
           } catch (e) { /* ignore */ }
         })
       } catch (e) { /* ignore */ }
+      try {
+        ctx.inject(['sessions'], (scope) => {
+          try {
+            const svc = (typeof scope.get === 'function' ? scope.get('sessions') : scope.sessions) || scope.sessions
+            const list = svc && svc.list
+            if (!list || typeof list.subscribe !== 'function') return
+            const prev = new Map()
+            const update = () => {
+              const snap = list.getSnapshot ? list.getSnapshot() : null
+              if (!snap || !snap.byId) return
+              for (const [id, row] of Object.entries(snap.byId)) {
+                const now = row ? row.running : undefined
+                if (typeof now === 'boolean' && prev.get(id) !== now) {
+                  prev.set(id, now)
+                  observeRunning(id, now)
+                }
+              }
+            }
+            update()
+            const off = list.subscribe(update)
+            if (typeof off === 'function' && typeof scope.effect === 'function') scope.effect(() => off)
+          } catch (e) { /* ignore */ }
+        })
+      } catch (e) { /* ignore */ }
     }
 
     // 运行中动效（跑马灯/呼吸灯/流光/霓虹/彩虹）+ 结束后末尾圆点（颜色可配）
@@ -1384,6 +1462,15 @@ window.__ModuleLoader__.load({
             for (const ch of row.children) { if (ch.getAttribute('data-sdf-fx') === 'bar') { bar = ch; break } }
             let dot = null
             for (const ch of row.children) { if (ch.getAttribute('data-sdf-fx') === 'dot') { dot = ch; break } }
+            const findTitle = () => {
+              for (const ch of row.children) {
+                if (ch.getAttribute('data-sdf-fx')) continue
+                const cls = typeof ch.className === 'string' ? ch.className : ''
+                if (ch.tagName === 'SPAN' && /title/i.test(cls)) return ch
+              }
+              const spans = row.querySelectorAll(':scope > span')
+              return spans.length > 1 ? spans[1] : null
+            }
             if (isRunning && effect !== 'off') {
               if (!bar) {
                 bar = document.createElement('span')
@@ -1397,6 +1484,17 @@ window.__ModuleLoader__.load({
               if (inner) {
                 const cls = 'sdf-fx-inner sdf-fx-' + effect
                 if (inner.className !== cls) inner.className = cls
+              }
+              const titleEl = findTitle()
+              if (titleEl) {
+                const left = titleEl.offsetLeft
+                const width = titleEl.offsetWidth || 80
+                const top = titleEl.offsetTop + titleEl.offsetHeight - 1
+                bar.style.left = left + 'px'
+                bar.style.width = width + 'px'
+                bar.style.right = 'auto'
+                bar.style.top = top + 'px'
+                bar.style.bottom = 'auto'
               }
               if (dot) dot.remove()
             } else {
@@ -1421,6 +1519,7 @@ window.__ModuleLoader__.load({
       const schedule = () => { if (scheduled) return; scheduled = true; setTimeout(applyNow, 50) }
       refreshRunEffects = schedule
       prefsStore.subscribe(schedule)
+      try { window.addEventListener('resize', schedule) } catch (e) { /* ignore */ }
       try { observer = new MutationObserver(() => schedule()); observe() } catch (e) { /* ignore */ }
       schedule()
     }
