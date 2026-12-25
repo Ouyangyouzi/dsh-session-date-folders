@@ -1316,6 +1316,30 @@ window.__ModuleLoader__.load({
       }, h('path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }), h('path', { d: 'M3 3v5h5' })))
     }
 
+    // 会话完成后的小铃铛：通过行内 trailing 槽位渲染，交给 React 管理布局，避免挤压标题。
+    function CompletionBell(props) {
+      const sessionId = props && props.sessionId
+      const unread = typeof props.useSessionStatus === 'function'
+        ? props.useSessionStatus((snap) => {
+            if (!snap || typeof snap.get !== 'function' || !sessionId) return false
+            const st = snap.get(sessionId)
+            return !!(st && st.completionUnread)
+          })
+        : false
+      const prefs = usePrefs()
+      const color = /^#[0-9a-fA-F]{6}$/.test(prefs.doneDotColor || '') ? prefs.doneDotColor : '#22c55e'
+      if (!sessionId || !unread) return null
+      return h('span', {
+        title: '会话已完成（未查看）',
+        'aria-label': '会话已完成（未查看）',
+        style: {
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          width: 16, height: 16, marginLeft: 4, flex: '0 0 auto',
+          color: color, filter: 'drop-shadow(0 0 4px ' + color + ')',
+        },
+      }, bellSvg(color, 13))
+    }
+
     let lastPrefsRefreshAt = 0
     function refreshPrefsThrottled() {
       const now = Date.now()
@@ -1610,8 +1634,6 @@ window.__ModuleLoader__.load({
             row.style.position = 'relative'
             let bar = null
             for (const ch of row.children) { if (ch.getAttribute('data-sdf-fx') === 'bar') { bar = ch; break } }
-            let bell = null
-            for (const ch of row.children) { if (ch.getAttribute('data-sdf-fx') === 'dot') { bell = ch; break } }
             if (isRunning && effect !== 'off') {
               if (!bar) {
                 bar = document.createElement('span')
@@ -1647,20 +1669,8 @@ window.__ModuleLoader__.load({
                 bar.style.top = top + 'px'
                 bar.style.bottom = 'auto'
               }
-              if (bell) bell.remove()
-            } else {
-              if (bar) bar.remove()
-              if (!isRunning && runState.unread.has(id)) {
-                if (!bell) {
-                  bell = makeBell()
-                  row.appendChild(bell)
-                }
-                bell.style.color = dotColor
-                bell.style.filter = 'drop-shadow(0 0 4px ' + dotColor + ')'
-                keepFx.add(bell)
-              } else if (bell) {
-                bell.remove()
-              }
+            } else if (bar) {
+              bar.remove()
             }
           }
 
@@ -1846,6 +1856,11 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.workspaces.session.row.action', () => ctx.slots.register({
           name: 'sidebar.workspaces.session.row.action', id: 'session-date-folders-open-folder', order: 90,
         }, (props) => h(FolderRowAction, props)))
+
+        // 4.5) 会话行尾槽位：已完成未查看的小铃铛（React 渲染，不手改行 DOM）。
+        ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
+          name: 'sidebar.session.row.trailing', id: 'session-date-folders-completion-bell', order: 5,
+        }, (props) => h(CompletionBell, props)))
 
         // 4) 会话右键菜单：一级「打开会话文件夹」+ 一级「重命名文件夹 ›」二级菜单
         //    （用会话标题命名 / 自定义命名… / 取消标题命名）。
