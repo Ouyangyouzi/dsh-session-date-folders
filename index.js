@@ -564,8 +564,8 @@ export function apply(ctx, config) {
     const list = prefs.links[parentId] ? [...prefs.links[parentId]] : []
     if (!list.includes(childId)) list.push(childId)
     prefs.links[parentId] = list
-    // 新分叉默认折叠在父会话下
-    prefs.collapsed[parentId] = true
+    // 新分叉默认展开，嵌套显示在父会话下方（点箭头可收起）
+    delete prefs.collapsed[parentId]
     await savePrefs()
     return { ok: true, ...prefs }
   }

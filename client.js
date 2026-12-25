@@ -70,7 +70,7 @@ window.__ModuleLoader__.load({
       soundSuccess: '完成',
       soundSoft: '轻柔',
       forkTitle: '分叉会话折叠',
-      forkDesc: '在会话上点「分叉会话」后，分叉出来的会话会折叠在原会话下面（标记 fork），可以展开/收起。新分叉默认收起。',
+      forkDesc: '在会话上点「分叉会话」后，分叉出来的会话会缩进显示在原会话下面（后面标记 fork），可以点箭头展开/收起。新分叉默认展开显示。',
       forkExpand: '展开分叉会话',
       forkCollapse: '折叠分叉会话',
       forkMenuExpand: '展开分叉会话',
@@ -1029,19 +1029,23 @@ window.__ModuleLoader__.load({
             btn.title = isCollapsed ? T.forkExpand : T.forkCollapse
             btn.style.cssText = 'width:16px;height:16px;padding:0;border:none;background:transparent;color:inherit;cursor:pointer;font-size:10px;line-height:1;opacity:0.8;'
             btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); toggleFork(pid, !isCollapsed) })
-            const badge = document.createElement('span')
-            badge.textContent = 'fork ' + kids.length
-            badge.style.cssText = 'font-size:10px;line-height:16px;opacity:0.65;padding:0 4px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);white-space:nowrap;'
             wrap.appendChild(btn)
-            wrap.appendChild(badge)
             parentRow.appendChild(wrap)
 
+            const addForkChip = (row) => {
+              const chip = document.createElement('span')
+              chip.setAttribute('data-sdf-fork-ui', '1')
+              chip.textContent = 'fork'
+              chip.style.cssText = 'font-size:10px;line-height:16px;opacity:0.65;padding:0 5px;margin-left:6px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);white-space:nowrap;flex:0 0 auto;'
+              row.appendChild(chip)
+            }
             const placeChildren = (parentId, prevSibling) => {
               let prev = prevSibling
               for (const cid of (links[parentId] || [])) {
                 const row = rowOf(cid)
                 if (row) {
                   if (row.previousElementSibling !== prev) prev.insertAdjacentElement('afterend', row)
+                  addForkChip(row)
                   prev = row
                 }
                 prev = placeChildren(cid, prev)
