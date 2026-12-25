@@ -653,6 +653,13 @@ export function apply(ctx, config) {
   // ── 偏好操作：提示音 / 分叉会话折叠 ─────────────────────────────────────
   async function prefsGet() {
     const prefs = await loadPrefs()
+    let pruned = false
+    for (const [sid, folder] of Object.entries(prefs.folders || {})) {
+      let ok = false
+      try { ok = (await stat(folder)).isDirectory() } catch { ok = false }
+      if (!ok) { delete prefs.folders[sid]; pruned = true }
+    }
+    if (pruned) await savePrefs()
     return { ok: true, ...prefs }
   }
 

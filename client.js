@@ -41,7 +41,8 @@ window.__ModuleLoader__.load({
       menuFail: '重命名文件夹失败',
       menuCleanup: '删除与清理',
       menuDeleteSession: '删除会话（移到回收站）',
-      menuDeleteSessionFolder: '删除会话并删除文件夹',
+      menuPurgeSession: '彻底删除会话（不可恢复）',
+      menuDeleteSessionFolder: '彻底删除会话并删除文件夹',
       menuDeleteFolderOnly: '仅删除会话文件夹',
       menuDeleteFail: '删除失败',
       rewindTitle: '倒回至此处',
@@ -406,16 +407,41 @@ window.__ModuleLoader__.load({
       await postApi({ op: 'delete-folder', sessionId })
       await refreshPrefs()
     }
-    async function trashSession(sessionId) {
-      // 1) 先在 DSH 归档（立刻从活跃列表消失，可恢复）
-      let archived = false
+    function collectForkDescendants(sessionId) {
+      const links = prefsStore.get().links || {}
+      const out = []
+      const seen = new Set([sessionId])
+      const walk = (id) => {
+        for (const cid of (links[id] || [])) {
+          if (seen.has(cid)) continue
+          seen.add(cid)
+          out.push(cid)
+          walk(cid)
+        }
+      }
+      walk(sessionId)
+      return out
+    }
+    async function archiveOne(sessionId) {
       try {
         if (workspaceApi && typeof workspaceApi.archiveSession === 'function') {
           await workspaceApi.archiveSession(sessionId, { stopActivity: true })
-          archived = true
+          return true
         }
       } catch (e) { /* ignore */ }
-      // 2) 再调用已启用的工具管理插件 history-delete 做彻底删除（浏览器会话有鉴权 cookie）
+      return false
+    }
+    // 移到回收站：仅归档（可在左侧工具管理 → 归档会话 / 回收站里恢复）；分叉子会话一并归档。
+    async function trashSession(sessionId) {
+      const ids = [sessionId, ...collectForkDescendants(sessionId)]
+      let archivedAny = false
+      for (const id of ids) {
+        if (await archiveOne(id)) archivedAny = true
+      }
+      await refreshPrefs()
+      if (!archivedAny) throw new Error('归档会话失败')
+    }
+    async function historyDeleteOne(sessionId) {
       try {
         const res = await fetch('/dsh-plugin-tool-management/api', {
           method: 'POST',
@@ -424,25 +450,33 @@ window.__ModuleLoader__.load({
         })
         let data = null
         try { data = await res.json() } catch (e) { /* ignore */ }
-        if (res.ok && data && data.ok === true) return
-      } catch (e) { /* ignore */ }
-      // 3) 兜底：如果回收站插件在，尝试它的删除接口
-      try {
-        const res = await fetch('/dsh-archive-trash', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ action: 'delete', sessionIds: [sessionId] }),
-        })
-        let data = null
-        try { data = await res.json() } catch (e) { /* ignore */ }
-        if (res.ok && data && data.ok !== false) return
-      } catch (e) { /* ignore */ }
-      if (archived) return // 至少已经归档并从列表隐藏
-      throw new Error('删除会话失败')
+        return !!(res.ok && data && data.ok === true)
+      } catch (e) { return false }
+    }
+    // 彻底删除（不可恢复）：先归档，再走工具管理 history-delete 永久删除；分叉子会话一并处理。
+    async function purgeSession(sessionId) {
+      const ids = [sessionId, ...collectForkDescendants(sessionId)]
+      for (const id of ids) await archiveOne(id)
+      let deletedAny = false
+      for (const id of ids) {
+        if (await historyDeleteOne(id)) { deletedAny = true; continue }
+        try {
+          const res = await fetch('/dsh-archive-trash', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'delete', sessionIds: [id] }),
+          })
+          let data = null
+          try { data = await res.json() } catch (e) { /* ignore */ }
+          if (res.ok && data && data.ok !== false) deletedAny = true
+        } catch (e) { /* ignore */ }
+      }
+      await refreshPrefs()
+      if (!deletedAny) throw new Error('彻底删除失败（会话已归档，可在工具管理回收站中删除）')
     }
     async function deleteSessionAndFolder(sessionId) {
-      try { await deleteFolderOnly(sessionId) } catch (e) { /* 没文件夹也继续删会话 */ }
-      await trashSession(sessionId)
+      try { await deleteFolderOnly(sessionId) } catch (e) { /* 没有文件夹也继续 */ }
+      await purgeSession(sessionId)
     }
     // Unlock HTML audio playback on the first user gesture (silent clip), so
     // completion sounds are allowed later without requiring another click.
@@ -1775,14 +1809,17 @@ window.__ModuleLoader__.load({
             target: 'session',
             order: 205,
             resolve: (target) => {
-              const actions = [
-                {
+              const actions = []
+              const currentPrefs = prefsStore.get()
+              if (currentPrefs.folders && currentPrefs.folders[target.sessionId]) {
+                actions.push({
                   id: 'open-folder',
                   label: T.menuOpenFolder,
                   failureLabel: T.menuOpenFail,
                   run: () => openFolder(target.sessionId),
-                },
-                {
+                })
+              }
+              actions.push({
                   id: 'rename-folder',
                   label: T.menuRename,
                   icon: { key: 'workspace.rename' },
@@ -1806,8 +1843,7 @@ window.__ModuleLoader__.load({
                       run: () => renameTo(target.sessionId, ''),
                     },
                   ],
-                },
-              ]
+                })
               actions.push({
                 id: 'cleanup-folder',
                 label: T.menuCleanup,
@@ -1817,6 +1853,12 @@ window.__ModuleLoader__.load({
                     label: T.menuDeleteSession,
                     failureLabel: T.menuDeleteFail,
                     run: () => trashSession(target.sessionId),
+                  },
+                  {
+                    id: 'purge-session',
+                    label: T.menuPurgeSession,
+                    failureLabel: T.menuDeleteFail,
+                    run: () => purgeSession(target.sessionId),
                   },
                   {
                     id: 'delete-session-and-folder',
