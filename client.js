@@ -1306,7 +1306,7 @@ window.__ModuleLoader__.load({
         svg.setAttribute('stroke-width', '2.4')
         svg.setAttribute('stroke-linecap', 'round')
         svg.setAttribute('stroke-linejoin', 'round')
-        svg.style.cssText = 'display:block;transition:transform .15s;'
+        svg.style.cssText = 'display:block;'
         const poly = document.createElementNS(SVG_NS, 'polyline')
         poly.setAttribute('points', '6 9 12 15 18 9')
         svg.appendChild(poly)
@@ -1383,6 +1383,8 @@ window.__ModuleLoader__.load({
             }
           }
           cssParts.push(
+            '[data-sdf-fork-ui="toggle"] svg { display: block; transition: transform .15s; transform: rotate(0deg); }',
+            '[data-sdf-fork-ui="toggle"][data-collapsed="1"] svg { transform: rotate(-90deg); }',
             '[data-sdf-fx="bar"] { position: absolute; left: 30px; right: 14px; bottom: 2px; height: 2px; border-radius: 2px; overflow: hidden; pointer-events: none; z-index: 2; }',
             '.sdf-fx-inner { position: absolute; top: 0; bottom: 0; border-radius: 2px; }',
             '.sdf-fx-marquee { width: 42%; background: linear-gradient(90deg, transparent, var(--dsw-alias-brand-primary), transparent); animation: sdf-marquee 1.3s linear infinite; }',
@@ -1422,13 +1424,11 @@ window.__ModuleLoader__.load({
             const svg = btn.firstElementChild
             btn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); toggleFork(pid, !isCollapsed) }
             const flag = isCollapsed ? '1' : '0'
-            if (btn.dataset.collapsed !== flag || btn.dataset.count !== String(kids.length)) {
-              btn.dataset.collapsed = flag
-              btn.dataset.count = String(kids.length)
-              btn.title = isCollapsed ? T.forkExpand : T.forkCollapse
-              btn.setAttribute('aria-label', (isCollapsed ? T.forkExpand : T.forkCollapse) + ' (' + kids.length + ')')
-              svg.style.transform = isCollapsed ? 'rotate(-90deg)' : 'rotate(0deg)'
-            }
+            wrap.dataset.collapsed = flag
+            btn.dataset.collapsed = flag
+            btn.dataset.count = String(kids.length)
+            btn.title = isCollapsed ? T.forkExpand : T.forkCollapse
+            btn.setAttribute('aria-label', (isCollapsed ? T.forkExpand : T.forkCollapse) + ' (' + kids.length + ')')
 
             const placeChildren = (parentId, prevSibling) => {
               let prev = prevSibling
