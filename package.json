@@ -1,10 +1,10 @@
 {
   "name": "@local/dsh-session-date-folders",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "private": false,
   "license": "MIT",
   "type": "module",
-  "description": "Gives each Session its own folder in the workspace, named by a date-time stamp or the Session title, and keeps that Session's generated files inside it — including files written via absolute paths or shell commands, which are swept back into the folder at turn end.",
+  "description": "Gives each Session its own folder in the workspace (named by date or title, collecting generated files including absolute-path/shell writes), folds forked sessions under their source (collapsible \"fork\" groups), and plays a configurable completion sound when a Session finishes.",
   "keywords": [
     "dsh",
     "deepseek-harness",

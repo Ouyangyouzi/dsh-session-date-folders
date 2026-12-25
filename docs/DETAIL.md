@@ -105,3 +105,18 @@ files after the change; folders created earlier keep their names.
   the first write (for example a worktree), the plugin leaves it untouched.
 - When two Sessions resolve to the same name (same second, or same title), the
   later one gets a `-2`, `-3`, … suffix.
+
+## 分叉会话折叠（Forked-session folding）
+
+- 在会话上点击/右键「分叉会话」后，插件会记录「原会话 -> 分叉会话」的父子关系（保存在 DSH_HOME/storage/session-date-folders-prefs.json）。
+- 分叉出来的会话默认**折叠**在原会话下面，原会话行会显示 ork N 标记和 ▸/▾ 展开/收起按钮（也可在会话右键菜单里切换）。
+- 会话右键菜单里会多出「展开分叉会话 / 折叠分叉会话」。
+- 仅记录插件加载之后**新建**的普通分叉；侧边会话（side）不记录。已存在的历史分叉无法自动识别。
+- 折叠通过给对应行加 CSS display:none 实现，不改变会话本身的数据。
+
+## 会话完成提示音（Completion sound）
+
+- 任意会话回合结束（running: true -> false）时播放提示音（子智能体会话不响）。
+- 在「设置 → 会话文件夹」页底部有【会话完成提示音】选择：关闭 / 叮 / 叮咚 / 悦耳 / 水滴，并带「试听」按钮。
+- 提示音用 WebAudio 实时合成，不需要额外音频文件；设置保存在 DSH_HOME/storage/session-date-folders-prefs.json。
+- 如果浏览器自动播放策略拦截，先在设置页点一次「试听」即可解锁发声。

@@ -23,6 +23,8 @@ collect the files the session generates into that folder.
   - **Remove title (date only)** → `date`
   The date always stays after the name.
 - **Open folder (top-level)** — right-click a session → **Open session folder** to open that session's folder in the OS file manager.
+- **Forked-session folding** — after forking a session, the fork child folds under its source (marked `fork N`, toggle with ▸/▾ or the context menu; new forks start collapsed).
+- **Completion sound** — plays a sound when any session finishes a turn; choose the sound in Settings → Session folders (Off / Ding / Ding-dong / Chime / Pop) with a preview button.
 
 ## Naming
 

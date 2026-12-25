@@ -22,7 +22,7 @@
  * 文件夹命名可配置：日期时间戳（默认）或会话标题；标题为空时退回日期戳。
  */
 
-import { mkdir, readdir, stat, rename, copyFile, unlink } from 'node:fs/promises'
+import { mkdir, readdir, stat, rename, copyFile, unlink, readFile, writeFile } from 'node:fs/promises'
 import { resolve as resolvePath, dirname, join, basename, extname } from 'node:path'
 import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
@@ -50,6 +50,55 @@ function loadSchemastery() {
 }
 
 const z = loadSchemastery()
+
+// ── 偏好（完成提示音 + 分叉会话折叠关系）────────────────────────────────────
+// 存在 DSH_HOME/storage 下，跨端口/重启保留（localStorage 会随端口变化）。
+const SOUND_VALUES = ['off', 'ding', 'dingdong', 'chime', 'pop']
+
+function prefsPath() {
+  const home = process.env.DSH_HOME || join(process.env.USERPROFILE || process.cwd(), '.dsh')
+  return join(home, 'storage', 'session-date-folders-prefs.json')
+}
+
+function normalizePrefs(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const sound = SOUND_VALUES.includes(src.sound) ? src.sound : 'off'
+  const links = {}
+  if (src.links && typeof src.links === 'object' && !Array.isArray(src.links)) {
+    for (const [parentId, children] of Object.entries(src.links)) {
+      if (typeof parentId !== 'string' || parentId === '' || !Array.isArray(children)) continue
+      const list = [...new Set(children.filter((c) => typeof c === 'string' && c !== '' && c !== parentId))]
+      if (list.length > 0) links[parentId] = list
+    }
+  }
+  const collapsed = {}
+  if (src.collapsed && typeof src.collapsed === 'object' && !Array.isArray(src.collapsed)) {
+    for (const [parentId, value] of Object.entries(src.collapsed)) {
+      if (typeof parentId === 'string' && parentId !== '' && value === true) collapsed[parentId] = true
+    }
+  }
+  return { sound, links, collapsed }
+}
+
+let prefsCache = null
+
+async function loadPrefs() {
+  if (prefsCache) return prefsCache
+  try {
+    const raw = await readFile(prefsPath(), 'utf8')
+    prefsCache = normalizePrefs(JSON.parse(raw))
+  } catch {
+    prefsCache = normalizePrefs({})
+  }
+  return prefsCache
+}
+
+async function savePrefs() {
+  const file = prefsPath()
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify(prefsCache, null, 2), 'utf8')
+  return prefsCache
+}
 
 /** 内置的“写文件”工具：用工作目录切换 + 重试来归位。 */
 const FILE_WRITING_TOOLS = new Set(['write', 'edit', 'apply_patch'])
@@ -430,6 +479,50 @@ export function apply(ctx, config) {
     return { ok: true, folder: located.folder }
   }
 
+  // ── 偏好操作：提示音 / 分叉会话折叠 ─────────────────────────────────────
+  async function prefsGet() {
+    const prefs = await loadPrefs()
+    return { ok: true, ...prefs }
+  }
+
+  async function soundSet(value) {
+    if (!SOUND_VALUES.includes(value)) return { ok: false, error: '未知的提示音' }
+    const prefs = await loadPrefs()
+    prefs.sound = value
+    await savePrefs()
+    return { ok: true, ...prefs }
+  }
+
+  async function forkLinkAdd(parentId, childId) {
+    if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '' || parentId === childId) {
+      return { ok: false, error: '无效的分叉会话' }
+    }
+    const prefs = await loadPrefs()
+    // child 只能归属一个父会话
+    for (const [pid, kids] of Object.entries(prefs.links)) {
+      if (pid === parentId) continue
+      const next = kids.filter((k) => k !== childId)
+      if (next.length > 0) prefs.links[pid] = next
+      else delete prefs.links[pid]
+    }
+    const list = prefs.links[parentId] ? [...prefs.links[parentId]] : []
+    if (!list.includes(childId)) list.push(childId)
+    prefs.links[parentId] = list
+    // 新分叉默认折叠在父会话下
+    prefs.collapsed[parentId] = true
+    await savePrefs()
+    return { ok: true, ...prefs }
+  }
+
+  async function forkToggle(parentId, collapsed) {
+    if (typeof parentId !== 'string' || parentId === '') return { ok: false, error: '无效的会话' }
+    const prefs = await loadPrefs()
+    if (collapsed) prefs.collapsed[parentId] = true
+    else delete prefs.collapsed[parentId]
+    await savePrefs()
+    return { ok: true, ...prefs }
+  }
+
   // ── 0) HTTP 接口：客户端右键菜单调用它（重命名文件夹 / 打开会话文件夹） ───
   ctx.inject(['webServer'], (scope) => {
     const sendJson = (res, status, payload) => {
@@ -461,6 +554,10 @@ export function apply(ctx, config) {
           if (body.op === 'info') result = folderInfo(body.sessionId)
           else if (body.op === 'rename') result = await renameSessionFolder(body.sessionId, body.name)
           else if (body.op === 'open') result = openSessionFolder(body.sessionId)
+          else if (body.op === 'prefs-get') result = await prefsGet()
+          else if (body.op === 'sound-set') result = await soundSet(body.value)
+          else if (body.op === 'fork-link-add') result = await forkLinkAdd(body.parentId, body.childId)
+          else if (body.op === 'fork-toggle') result = await forkToggle(body.parentId, body.collapsed === true)
           else { sendJson(res, 400, { ok: false, error: 'unknown op' }); return }
           sendJson(res, result.ok === false ? 400 : 200, result)
         } catch (error) {

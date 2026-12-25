@@ -50,6 +50,20 @@ window.__ModuleLoader__.load({
       dlgBusy: '正在重命名…',
       dlgEmpty: '名字不能为空',
       dlgFail: '重命名失败',
+      soundTitle: '会话完成提示音',
+      soundIntro: '任何会话完成（回合结束）时播放提示音。选一个喜欢的，可点「试听」；浏览器需要一次点击后才会出声。',
+      soundOff: '关闭',
+      soundDing: '叮',
+      soundDingDong: '叮咚',
+      soundChime: '悦耳',
+      soundPop: '水滴',
+      soundTest: '试听',
+      forkTitle: '分叉会话折叠',
+      forkDesc: '在会话上点「分叉会话」后，分叉出来的会话会折叠在原会话下面（标记 fork），可以展开/收起。新分叉默认收起。',
+      forkExpand: '展开分叉会话',
+      forkCollapse: '折叠分叉会话',
+      forkMenuExpand: '展开分叉会话',
+      forkMenuCollapse: '折叠分叉会话',
     }
 
     // ── Tiny shared store for the rename dialog (module-scoped) ────────────
@@ -97,6 +111,201 @@ window.__ModuleLoader__.load({
         name: info.namePart || title || '',
         busy: false, error: '',
       })
+    }
+
+    // ── Preferences: completion sound + fork-fold links ────────────────────
+    const prefsStore = createStore({ loaded: false, sound: 'off', links: {}, collapsed: {} })
+    function applyPrefs(data) {
+      if (!data) return
+      prefsStore.set({
+        loaded: true,
+        sound: data.sound || 'off',
+        links: data.links || {},
+        collapsed: data.collapsed || {},
+      })
+    }
+    async function refreshPrefs() {
+      try { applyPrefs(await postApi({ op: 'prefs-get' })) } catch (e) { /* ignore */ }
+    }
+    function usePrefs() {
+      const [, force] = React.useState(0)
+      React.useEffect(() => prefsStore.subscribe(() => force((x) => x + 1)), [])
+      return prefsStore.get()
+    }
+    async function toggleFork(parentId, collapsed) {
+      try { applyPrefs(await postApi({ op: 'fork-toggle', parentId, collapsed })) } catch (e) { /* ignore */ }
+    }
+
+    // Synthesize notification sounds with WebAudio (no audio files to ship).
+    let soundCtx = null
+    function playSound(kind) {
+      if (!kind || kind === 'off') return
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext
+        if (!AC) return
+        if (!soundCtx) soundCtx = new AC()
+        if (soundCtx.state === 'suspended') { try { soundCtx.resume() } catch (e) {} }
+        const t0 = soundCtx.currentTime
+        const note = (freq, start, dur, type, gain) => {
+          const osc = soundCtx.createOscillator()
+          const g = soundCtx.createGain()
+          osc.type = type || 'sine'
+          osc.frequency.setValueAtTime(freq, t0 + start)
+          g.gain.setValueAtTime(0.0001, t0 + start)
+          g.gain.exponentialRampToValueAtTime(gain || 0.14, t0 + start + 0.02)
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + start + dur)
+          osc.connect(g); g.connect(soundCtx.destination)
+          osc.start(t0 + start); osc.stop(t0 + start + dur + 0.05)
+        }
+        if (kind === 'ding') note(880, 0, 0.3)
+        else if (kind === 'dingdong') { note(784, 0, 0.22); note(587, 0.18, 0.4) }
+        else if (kind === 'chime') { note(523.25, 0, 0.3); note(659.25, 0.12, 0.3); note(783.99, 0.24, 0.5) }
+        else if (kind === 'pop') { note(600, 0, 0.12, 'triangle', 0.16); note(900, 0.06, 0.18, 'triangle', 0.12) }
+      } catch (e) { /* ignore */ }
+    }
+
+    function ForkToggle(props) {
+      const sessionId = props && props.sessionId
+      const prefs = usePrefs()
+      const kids = (prefs.links && prefs.links[sessionId]) || []
+      if (!sessionId || kids.length === 0) return null
+      const collapsed = !!(prefs.collapsed && prefs.collapsed[sessionId])
+      return h('button', {
+        type: 'button',
+        title: collapsed ? T.forkExpand : T.forkCollapse,
+        'aria-label': (collapsed ? T.forkExpand : T.forkCollapse) + ' (' + kids.length + ')',
+        onClick: (e) => { e.stopPropagation(); e.preventDefault(); toggleFork(sessionId, !collapsed) },
+        style: {
+          width: 16, height: 16, padding: 0, border: 'none', background: 'transparent',
+          color: 'inherit', cursor: 'pointer', display: 'inline-flex', alignItems: 'center',
+          justifyContent: 'center', fontSize: 10, lineHeight: 1, opacity: 0.75, flex: '0 0 auto',
+        },
+      }, collapsed ? '▸' : '▾')
+    }
+
+    function ForkBadge(props) {
+      const sessionId = props && props.sessionId
+      const prefs = usePrefs()
+      const kids = (prefs.links && prefs.links[sessionId]) || []
+      if (!sessionId || kids.length === 0) return null
+      return h('span', {
+        title: T.forkTitle,
+        style: {
+          fontSize: 10, lineHeight: '16px', opacity: 0.6, padding: '0 4px', borderRadius: 6,
+          background: 'var(--dsw-alias-surface-weak, rgba(127,127,127,0.12))', whiteSpace: 'nowrap',
+        },
+      }, 'fork ' + kids.length)
+    }
+
+    function noopSelectorHook(selector) { return selector ? selector(null) : null }
+
+    // Headless overlay: injects CSS (hide collapsed fork descendants / indent children)
+    // and watches session running state to play the completion sound.
+    function SessionEffects(props) {
+      const prefs = usePrefs()
+      const useStatus = props && typeof props.useSessionStatus === 'function' ? props.useSessionStatus : noopSelectorHook
+      const useSessionsHook = props && typeof props.useSessions === 'function' ? props.useSessions : noopSelectorHook
+      const statuses = useStatus((s) => s)
+      const byId = useSessionsHook((s) => (s ? s.byId : null))
+      const prevRef = React.useRef(null)
+      React.useEffect(() => {
+        if (!statuses || typeof statuses.forEach !== 'function') return
+        if (!prevRef.current) {
+          const m = new Map()
+          statuses.forEach((st, id) => m.set(id, st ? st.running : undefined))
+          prevRef.current = m
+          return
+        }
+        const prev = prevRef.current
+        statuses.forEach((st, id) => {
+          const now = st ? st.running : undefined
+          const was = prev.get(id)
+          if (was === true && now === false) {
+            const summary = byId && byId[id]
+            if (!summary || summary.origin !== 'subagent') {
+              const snd = prefsStore.get().sound
+              if (snd && snd !== 'off') playSound(snd)
+            }
+          }
+          prev.set(id, now)
+        })
+        for (const id of Array.from(prev.keys())) if (!statuses.has(id)) prev.delete(id)
+      }, [statuses])
+      const links = prefs.links || {}
+      const collapsed = prefs.collapsed || {}
+      const hidden = []
+      const seen = new Set()
+      const walk = (id) => {
+        const kids = links[id] || []
+        for (const c of kids) { if (!seen.has(c)) { seen.add(c); hidden.push(c); walk(c) } }
+      }
+      for (const pid of Object.keys(links)) { if (collapsed[pid]) walk(pid) }
+      const rules = []
+      for (const id of hidden) rules.push(`[data-row-key="session:${id}"]{display:none !important;}`)
+      for (const pid of Object.keys(links)) {
+        for (const c of (links[pid] || [])) {
+          rules.push(`[data-row-key="session:${c}"]{padding-inline-start:calc(var(--dsh-sidebar-row-padding,8px) + 18px) !important;}`)
+        }
+      }
+      return h('style', { 'data-plugin-css': 'session-date-folders-effects' }, rules.join('\n'))
+    }
+
+    function SoundPicker() {
+      const prefs = usePrefs()
+      const [saving, setSaving] = React.useState(false)
+      React.useEffect(() => { if (!prefs.loaded) refreshPrefs() }, [prefs.loaded])
+      const options = [
+        ['off', '🔇', T.soundOff],
+        ['ding', '🔔', T.soundDing],
+        ['dingdong', '🎐', T.soundDingDong],
+        ['chime', '✨', T.soundChime],
+        ['pop', '💧', T.soundPop],
+      ]
+      const choose = async (val) => {
+        if (saving) return
+        setSaving(true)
+        try { applyPrefs(await postApi({ op: 'sound-set', value: val })) } catch (e) { /* ignore */ }
+        finally { setSaving(false) }
+        playSound(val === 'off' ? 'ding' : val)
+      }
+      return h('div', {
+        style: {
+          border: '1px solid var(--dsw-alias-border, #e3e6ea)', borderRadius: 14,
+          padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 12,
+          background: 'var(--dsw-alias-surface, #ffffff)',
+        },
+      },
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          h('div', { style: { fontWeight: 700, fontSize: 15 } }, T.soundTitle),
+          h('div', { style: { fontSize: 13, opacity: 0.7 } }, T.soundIntro),
+        ),
+        h('div', { role: 'radiogroup', 'aria-label': T.soundTitle, style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+          options.map(([val, emoji, label]) => {
+            const active = prefs.sound === val
+            return h('button', {
+              key: val, type: 'button', role: 'radio', 'aria-checked': active ? 'true' : 'false',
+              onClick: () => choose(val),
+              style: {
+                display: 'flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 10,
+                cursor: saving ? 'default' : 'pointer', font: 'inherit', fontSize: 13,
+                fontWeight: active ? 700 : 500,
+                border: active ? '2px solid var(--dsw-alias-accent, #2b5fd9)' : '1px solid var(--dsw-alias-border, #d5d9e0)',
+                background: active ? 'var(--dsw-alias-accent-weak, #eaf1ff)' : 'var(--dsw-alias-surface, #ffffff)',
+                color: 'var(--dsw-alias-text, #1d2129)',
+              },
+            }, emoji + ' ' + label)
+          }),
+        ),
+        h('button', {
+          type: 'button',
+          onClick: () => playSound(prefs.sound === 'off' ? 'ding' : prefs.sound),
+          style: {
+            alignSelf: 'flex-start', padding: '6px 12px', borderRadius: 8, cursor: 'pointer',
+            font: 'inherit', fontSize: 12, border: '1px solid var(--dsw-alias-border, #d5d9e0)',
+            background: 'var(--dsw-alias-surface-weak, #f5f7fa)', color: 'inherit',
+          },
+        }, '▶ ' + T.soundTest),
+      )
     }
 
     // The modal, rendered in shell.overlay. Reads the shared store above.
@@ -517,6 +726,22 @@ window.__ModuleLoader__.load({
           h('div', { style: { marginTop: 6, opacity: 0.8 } }, T.helpLimit),
           h('div', { style: { marginTop: 10, fontWeight: 600 } }, T.current + (naming === 'title' ? T.titleLabel : T.dateLabel)),
         ),
+
+        // 完成提示音
+        h(SoundPicker, {}),
+
+        // 分叉会话折叠说明
+        h('div', {
+          style: {
+            fontSize: 13, lineHeight: 1.7, opacity: 0.85,
+            padding: '14px 16px', borderRadius: 12,
+            background: 'var(--dsw-alias-surface-weak, #f5f7fa)',
+            border: '1px solid var(--dsw-alias-border, #e3e6ea)',
+          },
+        },
+          h('div', { style: { fontWeight: 600 } }, T.forkTitle),
+          h('div', { style: { marginTop: 4, opacity: 0.85 } }, T.forkDesc),
+        ),
       )
     }
 
@@ -525,6 +750,33 @@ window.__ModuleLoader__.load({
       // settings UI still loads this plugin, and the settings page/dock simply hide.
       inject: ['slots'],
       apply(ctx) {
+        // Load prefs (sound + fork links) and record ordinary forks.
+        void refreshPrefs()
+        ctx.inject(['sessions'], (scope) => {
+          try {
+            const svc = (typeof scope.get === 'function' ? scope.get('sessions') : scope.sessions) || scope.sessions
+            if (!svc || svc.__sessionDateFoldersForkWrapped) return
+            const orig = svc.fork
+            if (typeof orig !== 'function') return
+            const wrapped = function (opts) {
+              const result = orig.apply(this, arguments)
+              if (opts && typeof opts.sessionId === 'string' && (!opts.origin || opts.origin !== 'side')) {
+                Promise.resolve(result).then(async (childId) => {
+                  if (typeof childId === 'string' && childId && childId !== opts.sessionId) {
+                    try { applyPrefs(await postApi({ op: 'fork-link-add', parentId: opts.sessionId, childId })) } catch (e) { /* ignore */ }
+                  }
+                }).catch(() => {})
+              }
+              return result
+            }
+            try { svc.fork = wrapped } catch (e) { /* ignore */ }
+            if (svc.fork !== wrapped) {
+              try { Object.defineProperty(svc, 'fork', { value: wrapped, configurable: true, writable: true }) } catch (e) { /* ignore */ }
+            }
+            if (svc.fork === wrapped) svc.__sessionDateFoldersForkWrapped = true
+          } catch (e) { /* ignore */ }
+        })
+
         // 1) A real page in the Settings sidebar (like 模型 / 插件管理 / 鲸鱼娘备份).
         ctx.inject(['configForms'], (scope) => {
           scope.slots.inject('settings.section', () => scope.slots.register({
@@ -553,6 +805,21 @@ window.__ModuleLoader__.load({
           name: 'shell.overlay', id: 'session-date-folders-rename-dialog', order: 60,
         }, () => h(RenameDialog, {})))
 
+        // 3.6) Fork folding styles + completion-sound watcher.
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay', id: 'session-date-folders-effects', order: 61,
+        }, (props) => h(SessionEffects, props)))
+
+        // 3.7) Fork toggle in the leading cell of a session row (only rows with fork children).
+        ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({
+          name: 'sidebar.session.row.leading', id: 'session-date-folders-fork-toggle', order: 5,
+        }, (props) => h(ForkToggle, props)))
+
+        // 3.8) "fork N" badge after the time label.
+        ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
+          name: 'sidebar.session.row.trailing', id: 'session-date-folders-fork-badge', order: 5,
+        }, (props) => h(ForkBadge, props)))
+
         // 4) 会话右键菜单：一级「打开会话文件夹」+ 一级「重命名文件夹 ›」二级菜单
         //    （用会话标题命名 / 自定义命名… / 取消标题命名）。
         ctx.inject(['contextMenus'], (scope) => {
@@ -562,39 +829,53 @@ window.__ModuleLoader__.load({
             id: 'session-date-folders.session-menu',
             target: 'session',
             order: 205,
-            resolve: (target) => [
-              {
-                id: 'open-folder',
-                label: T.menuOpenFolder,
-                failureLabel: T.menuOpenFail,
-                run: () => openFolder(target.sessionId),
-              },
-              {
-                id: 'rename-folder',
-                label: T.menuRename,
-                icon: { key: 'workspace.rename' },
-                children: [
-                  {
-                    id: 'rename-by-title',
-                    label: T.menuByTitle,
-                    failureLabel: T.menuFail,
-                    run: () => renameTo(target.sessionId, target.displayTitle),
-                  },
-                  {
-                    id: 'rename-custom',
-                    label: T.menuCustom,
-                    failureLabel: T.menuFail,
-                    run: () => openRenameDialog(target.sessionId, target.displayTitle),
-                  },
-                  {
-                    id: 'rename-clear',
-                    label: T.menuClearTitle,
-                    failureLabel: T.menuFail,
-                    run: () => renameTo(target.sessionId, ''),
-                  },
-                ],
-              },
-            ],
+            resolve: (target) => {
+              const actions = [
+                {
+                  id: 'open-folder',
+                  label: T.menuOpenFolder,
+                  failureLabel: T.menuOpenFail,
+                  run: () => openFolder(target.sessionId),
+                },
+                {
+                  id: 'rename-folder',
+                  label: T.menuRename,
+                  icon: { key: 'workspace.rename' },
+                  children: [
+                    {
+                      id: 'rename-by-title',
+                      label: T.menuByTitle,
+                      failureLabel: T.menuFail,
+                      run: () => renameTo(target.sessionId, target.displayTitle),
+                    },
+                    {
+                      id: 'rename-custom',
+                      label: T.menuCustom,
+                      failureLabel: T.menuFail,
+                      run: () => openRenameDialog(target.sessionId, target.displayTitle),
+                    },
+                    {
+                      id: 'rename-clear',
+                      label: T.menuClearTitle,
+                      failureLabel: T.menuFail,
+                      run: () => renameTo(target.sessionId, ''),
+                    },
+                  ],
+                },
+              ]
+              const st = prefsStore.get()
+              const kids = (st.links || {})[target.sessionId] || []
+              if (kids.length > 0) {
+                const collapsed = !!(st.collapsed || {})[target.sessionId]
+                actions.push({
+                  id: 'toggle-fork',
+                  label: collapsed ? T.forkMenuExpand : T.forkMenuCollapse,
+                  failureLabel: T.forkTitle,
+                  run: () => toggleFork(target.sessionId, !collapsed),
+                })
+              }
+              return actions
+            },
           }), 'session-date-folders: session menu')
         })
       },
