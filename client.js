@@ -407,19 +407,38 @@ window.__ModuleLoader__.load({
       await refreshPrefs()
     }
     async function trashSession(sessionId) {
-      const res = await fetch('/dsh-archive-trash', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'delete', sessionIds: [sessionId] }),
-      })
-      let data = {}
-      try { data = await res.json() } catch (e) { /* ignore */ }
-      if (!res.ok || !data || data.ok === false) {
-        throw new Error((data && data.error) || ('删除会话失败 HTTP ' + (res && res.status)))
-      }
-      const moved = Array.isArray(data.moved) ? data.moved : []
-      if (moved.length > 0 && !moved.includes(sessionId)) throw new Error('删除会话失败')
-      if (Array.isArray(data.failed) && data.failed.some((f) => f && f.sessionId === sessionId)) throw new Error('删除会话失败')
+      // 1) 先在 DSH 归档（立刻从活跃列表消失，可恢复）
+      let archived = false
+      try {
+        if (workspaceApi && typeof workspaceApi.archiveSession === 'function') {
+          await workspaceApi.archiveSession(sessionId, { stopActivity: true })
+          archived = true
+        }
+      } catch (e) { /* ignore */ }
+      // 2) 再调用已启用的工具管理插件 history-delete 做彻底删除（浏览器会话有鉴权 cookie）
+      try {
+        const res = await fetch('/dsh-plugin-tool-management/api', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-dsh-plugin': 'dsh-plugin-tool-management' },
+          body: JSON.stringify({ op: 'history-delete', args: { sessionId } }),
+        })
+        let data = null
+        try { data = await res.json() } catch (e) { /* ignore */ }
+        if (res.ok && data && data.ok === true) return
+      } catch (e) { /* ignore */ }
+      // 3) 兜底：如果回收站插件在，尝试它的删除接口
+      try {
+        const res = await fetch('/dsh-archive-trash', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'delete', sessionIds: [sessionId] }),
+        })
+        let data = null
+        try { data = await res.json() } catch (e) { /* ignore */ }
+        if (res.ok && data && data.ok !== false) return
+      } catch (e) { /* ignore */ }
+      if (archived) return // 至少已经归档并从列表隐藏
+      throw new Error('删除会话失败')
     }
     async function deleteSessionAndFolder(sessionId) {
       try { await deleteFolderOnly(sessionId) } catch (e) { /* 没文件夹也继续删会话 */ }

@@ -348,6 +348,8 @@ export function apply(ctx, config) {
   const swept = new WeakMap()
   // 后台权威的运行状态快照：由 SessionController 的 api-session/status 事件更新。
   const runningSessions = new Map()
+  // 级联删除分叉子会话时的去重表，避免多个 removed 监听同时处理同一子会话。
+  const deletingSessions = new Set()
   try {
     ctx.on('api-session/status', (sessionId, running) => {
       const id = String(sessionId ?? '')
@@ -839,33 +841,102 @@ export function apply(ctx, config) {
     } catch { /* ignore */ }
   })
 
-  // 删除会话（归档清理/删除按钮）时：按设置决定是否删除其文件夹，并清理分叉链接。
+  /** 彻底删除一个分叉子会话：先归档，再调用 dsh-plugin-tool-management 的 history-delete；失败时尝试回收站接口。 */
+  async function deleteSessionCompletely(sessionId) {
+    let archived = false
+    try {
+      const reg = ctx.get('workspaceRegistry')
+      if (reg && typeof reg.archiveSession === 'function') {
+        try { await reg.archiveSession(sessionId, { stopActivity: true }); archived = true } catch (e) { /* ignore */ }
+      }
+    } catch (e) { /* ignore */ }
+    const web = ctx.get('webServer')
+    let origin = null
+    try { origin = web && typeof web.getOrigin === 'function' ? web.getOrigin() : null } catch (e) { origin = null }
+    if (!origin) return false
+    const base = String(origin).replace(/\/+$/, '')
+    // 1) dsh-plugin-tool-management API: history-delete (仅允许已归档会话)
+    try {
+      const res = await fetch(base + '/dsh-plugin-tool-management/api', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-dsh-plugin': 'dsh-plugin-tool-management' },
+        body: JSON.stringify({ op: 'history-delete', args: { sessionId } }),
+      })
+      let data = null
+      try { data = await res.json() } catch { /* ignore */ }
+      if (res.ok && data && data.ok === true) return true
+      ctx.logger?.warn?.('session-date-folders: tool-management 删除 ' + sessionId + ' 返回 HTTP ' + res.status + ' ' + JSON.stringify(data))
+    } catch (error) {
+      ctx.logger?.warn?.('session-date-folders: 调用 tool-management 删除 ' + sessionId + ' 失败：' + String(error && error.message ? error.message : error))
+    }
+    // 2) fallback: dsh-archive-trash moveToTrash
+    try {
+      const res = await fetch(base + '/dsh-archive-trash', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'delete', sessionIds: [sessionId] }),
+      })
+      let data = null
+      try { data = await res.json() } catch { /* ignore */ }
+      if (res.ok && data && data.ok !== false) return true
+    } catch (error) { /* ignore */ }
+    return archived
+  }
+
+  // 删除会话（真正从磁盘删除）时：级联删除分叉后代、按设置删文件夹，并清理链接。
+  // 注意：api-session/removed 也会因会话从内存卸载（关闭窗口/切换）触发，
+  // 所以必须等一会儿并确认会话日志目录确实已消失，才当作“已删除”。
   ctx.on('api-session/removed', async (sessionId) => {
     try {
       const id = String(sessionId ?? '')
       if (!id) return
       const prefs = await loadPrefs()
+      const descendants = []
+      const seen = new Set([id])
+      const collect = (pid) => {
+        for (const cid of (prefs.links[pid] || [])) {
+          if (seen.has(cid)) continue
+          seen.add(cid)
+          descendants.push(cid)
+          collect(cid)
+        }
+      }
+      collect(id)
+      const hasFolder = !!prefs.folders[id]
+      const needsCheck = descendants.length > 0 || hasFolder || !!prefs.links[id] || !!prefs.collapsed[id]
+      if (!needsCheck) return
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      const stillExists = await sessionLogDirExists(id)
+      if (stillExists) return // 只是卸载/归档，不是删除
+      // 级联删除分叉后代
+      for (const cid of descendants) {
+        if (deletingSessions.has(cid)) continue
+        let exists = true
+        try { exists = await sessionLogDirExists(cid) } catch (e) { exists = true }
+        if (!exists) continue
+        deletingSessions.add(cid)
+        try {
+          const ok = await deleteSessionCompletely(cid)
+          if (!ok) ctx.logger?.warn?.('session-date-folders: 级联删除分叉子会话 ' + cid + ' 未完成')
+        } finally {
+          setTimeout(() => { try { deletingSessions.delete(cid) } catch { /* ignore */ } }, 2500)
+        }
+      }
       let changed = false
       const folder = prefs.folders[id]
       if (folder) {
         if (prefs.deleteFolderOnDelete) {
-          await new Promise((resolve) => setTimeout(resolve, 200))
-          const stillExists = await sessionLogDirExists(id)
-          if (!stillExists) {
-            try {
-              await rm(folder, { recursive: true, force: true })
-              ctx.logger?.info?.(`session-date-folders: 会话 ${id} 已删除，同时删除文件夹 ${folder}`)
-              delete prefs.folders[id]
-              changed = true
-            } catch (error) {
-              ctx.logger?.warn?.(`session-date-folders: 删除文件夹 ${folder} 失败：${String(error && error.message ? error.message : error)}`)
-            }
+          try {
+            await rm(folder, { recursive: true, force: true })
+            ctx.logger?.info?.('session-date-folders: 会话 ' + id + ' 已删除，同时删除文件夹 ' + folder)
+          } catch (error) {
+            ctx.logger?.warn?.('session-date-folders: 删除文件夹 ' + folder + ' 失败：' + String(error && error.message ? error.message : error))
           }
-        } else {
-          delete prefs.folders[id]
-          changed = true
         }
+        delete prefs.folders[id]
+        changed = true
       }
+      // 清理父/子链接与折叠状态
       for (const [pid, kids] of Object.entries(prefs.links)) {
         if (pid === id) { delete prefs.links[pid]; changed = true; continue }
         const next = kids.filter((k) => k !== id)
@@ -878,7 +949,7 @@ export function apply(ctx, config) {
       if (prefs.collapsed[id]) { delete prefs.collapsed[id]; changed = true }
       if (changed) await savePrefs()
     } catch (error) {
-      ctx.logger?.warn?.(`session-date-folders: 处理会话删除失败：${String(error && error.message ? error.message : error)}`)
+      ctx.logger?.warn?.('session-date-folders: 处理会话删除失败：' + String(error && error.message ? error.message : error))
     }
   })
 }
