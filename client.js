@@ -1161,7 +1161,8 @@ window.__ModuleLoader__.load({
     // "倒回至此处" action on user / assistant messages: fork at the event
     // before the target message, open the new session and archive the source.
     function RewindAction(props) {
-      const sessionId = props && props.sessionId
+      const hookSessionId = props && typeof props.useSession === 'function' ? props.useSession((s) => (s ? s.sessionId : undefined)) : undefined
+      const sessionId = (props && props.sessionId) || hookSessionId
       const messageId = props && props.messageId
       const [busy, setBusy] = React.useState(false)
       if (!sessionId || !messageId) return null
@@ -1206,7 +1207,8 @@ window.__ModuleLoader__.load({
 
     // "分叉会话" action on user messages: fork including that message, open child.
     function ForkHereAction(props) {
-      const sessionId = props && props.sessionId
+      const hookSessionId = props && typeof props.useSession === 'function' ? props.useSession((s) => (s ? s.sessionId : undefined)) : undefined
+      const sessionId = (props && props.sessionId) || hookSessionId
       const messageId = props && props.messageId
       const [busy, setBusy] = React.useState(false)
       if (!sessionId || !messageId) return null
@@ -1568,9 +1570,11 @@ window.__ModuleLoader__.load({
         })
       } catch (e) { /* ignore */ }
       try {
-        ctx.inject(['uiSession'], (scope) => {
+        ctx.inject(['uiSession.sessionStatus'], (scope) => {
           try {
-            const status = scope.uiSession && scope.uiSession.sessionStatus
+            const status = (typeof scope.get === 'function' ? scope.get('uiSession.sessionStatus') : undefined)
+              || scope['uiSession.sessionStatus']
+              || (scope.uiSession && scope.uiSession.sessionStatus)
             if (!status || typeof status.subscribe !== 'function') return
             const prev = new Map()
             const update = () => {
