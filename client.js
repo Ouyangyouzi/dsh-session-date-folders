@@ -165,7 +165,7 @@ window.__ModuleLoader__.load({
       let pollTick = 0
       const pollRunning = async () => {
         pollTick += 1
-        if (pollTick % 5 === 0) { try { refreshPrefs() } catch (e) { /* ignore */ } }
+        if (pollTick % 5 === 0) { try { refreshPrefsQuiet() } catch (e) { /* ignore */ } }
         try {
           const data = await postApi({ op: 'running-get' })
           if (!data || !Array.isArray(data.running)) return
@@ -218,6 +218,18 @@ window.__ModuleLoader__.load({
         return data
       })
     }
+    function withTimeout(promise, ms, label) {
+      return new Promise((resolve, reject) => {
+        let done = false
+        const timer = setTimeout(() => {
+          if (done) return
+          done = true
+          reject(new Error((label || '����') + '��ʱ'))
+        }, ms)
+        Promise.resolve(promise).then((v) => { if (done) return; done = true; clearTimeout(timer); resolve(v) }, (e) => { if (done) return; done = true; clearTimeout(timer); reject(e) })
+      })
+    }
+
     function bellSvg(color, size) {
       const s = size || 14
       return h('svg', {
@@ -262,6 +274,9 @@ window.__ModuleLoader__.load({
     }
     async function refreshPrefs() {
       try { applyPrefs(await postApi({ op: 'prefs-get' })) } catch (e) { /* ignore */ }
+    }
+    async function refreshPrefsQuiet() {
+      try { applyPrefs(await withTimeout(postApi({ op: 'prefs-get' }), 5000, 'ˢ������')) } catch (e) { /* ignore */ }
     }
     function usePrefs() {
       const [, force] = React.useState(0)
@@ -428,58 +443,49 @@ window.__ModuleLoader__.load({
     async function archiveOne(sessionId) {
       try {
         if (workspaceApi && typeof workspaceApi.archiveSession === 'function') {
-          await workspaceApi.archiveSession(sessionId, { stopActivity: true })
+          await withTimeout(workspaceApi.archiveSession(sessionId, { stopActivity: true }), 15000, '�鵵�Ự')
           return true
         }
       } catch (e) { /* ignore */ }
       return false
     }
-    // 移到回收站：仅归档（可在左侧工具管理 → 归档会话 / 回收站里恢复）；分叉子会话一并归档。
     async function trashSession(sessionId) {
       const ids = [sessionId, ...collectForkDescendants(sessionId)]
       let archivedAny = false
       for (const id of ids) {
         if (await archiveOne(id)) archivedAny = true
       }
-      await refreshPrefs()
-      if (!archivedAny) throw new Error('归档会话失败')
+      await refreshPrefsQuiet()
+      if (!archivedAny) throw new Error('�鵵�Ựʧ��')
     }
     async function historyDeleteOne(sessionId) {
       try {
-        const res = await fetch('/dsh-plugin-tool-management/api', {
+        const res = await withTimeout(fetch('/dsh-plugin-tool-management/api', {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-dsh-plugin': 'dsh-plugin-tool-management' },
           body: JSON.stringify({ op: 'history-delete', args: { sessionId } }),
-        })
+        }), 20000, 'ɾ���Ự')
         let data = null
         try { data = await res.json() } catch (e) { /* ignore */ }
         return !!(res.ok && data && data.ok === true)
       } catch (e) { return false }
     }
-    // 彻底删除（不可恢复）：先归档，再走工具管理 history-delete 永久删除；分叉子会话一并处理。
     async function purgeSession(sessionId) {
       const ids = [sessionId, ...collectForkDescendants(sessionId)]
-      for (const id of ids) await archiveOne(id)
-      let deletedAny = false
       for (const id of ids) {
-        if (await historyDeleteOne(id)) { deletedAny = true; continue }
-        try {
-          const res = await fetch('/dsh-archive-trash', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'delete', sessionIds: [id] }),
-          })
-          let data = null
-          try { data = await res.json() } catch (e) { /* ignore */ }
-          if (res.ok && data && data.ok !== false) deletedAny = true
-        } catch (e) { /* ignore */ }
+        try { await archiveOne(id) } catch (e) { /* ignore */ }
+        try { await historyDeleteOne(id) } catch (e) { /* ignore */ }
       }
-      await refreshPrefs()
-      if (!deletedAny) throw new Error('彻底删除失败（会话已归档，可在工具管理回收站中删除）')
+      await refreshPrefsQuiet()
     }
     async function deleteSessionAndFolder(sessionId) {
-      try { await deleteFolderOnly(sessionId) } catch (e) { /* 没有文件夹也继续 */ }
-      await purgeSession(sessionId)
+      const ids = [sessionId, ...collectForkDescendants(sessionId)]
+      for (const id of ids) {
+        try { await archiveOne(id) } catch (e) { /* ignore */ }
+        try { await historyDeleteOne(id) } catch (e) { /* ignore */ }
+      }
+      try { await withTimeout(deleteFolderOnly(sessionId), 8000, 'ɾ���ļ���') } catch (e) { /* ignore */ }
+      await refreshPrefsQuiet()
     }
     // Unlock HTML audio playback on the first user gesture (silent clip), so
     // completion sounds are allowed later without requiring another click.
