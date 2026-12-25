@@ -44,6 +44,10 @@ window.__ModuleLoader__.load({
       menuDeleteSessionFolder: '删除会话并删除文件夹',
       menuDeleteFolderOnly: '仅删除会话文件夹',
       menuDeleteFail: '删除失败',
+      rewindTitle: '倒回至此处',
+      rewindHint: '倒回至此处\n将此消息及其后的所有内容从对话中移除。',
+      rewindConfirm: '倒回至此处？\n将此消息及其后的所有内容从对话中移除。',
+      rewindFail: '倒回失败',
       dlgTitle: '重命名会话文件夹',
       dlgIntro: '给这个会话的文件夹起个名字。日期会自动保留在名字后面，例如「名字-日期」。',
       dlgNameLabel: '文件夹名字',
@@ -95,6 +99,7 @@ window.__ModuleLoader__.load({
       ['soft', '🌙', 'soundSoft'],
       ['pop', '💧', 'soundPop'],
     ]
+    let workspaceApi = null
 
     // ── Tiny shared store for the rename dialog (module-scoped) ────────────
     function createStore(initial) {
@@ -999,6 +1004,52 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // "倒回至此处" action on user / assistant messages: fork at the event
+    // before the target message, open the new session and archive the source.
+    function RewindAction(props) {
+      const sessionId = props && props.sessionId
+      const messageId = props && props.messageId
+      const [busy, setBusy] = React.useState(false)
+      if (!sessionId || !messageId) return null
+      const onClick = async (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        if (busy) return
+        try {
+          if (typeof window.confirm === 'function' && !window.confirm(T.rewindConfirm)) return
+        } catch (err) { /* ignore */ }
+        setBusy(true)
+        try {
+          const res = await postApi({ op: 'rewind', sessionId, messageId })
+          const childId = res && res.sessionId
+          if (childId) {
+            try { workspaceApi?.openSession?.(childId) } catch (err) { /* ignore */ }
+            try { await workspaceApi?.archiveSession?.(sessionId, { stopActivity: true }) } catch (err) { /* ignore */ }
+          }
+        } catch (err) {
+          try { if (typeof window.alert === 'function') window.alert(T.rewindFail + '：' + ((err && err.message) || err)) } catch (e2) { /* ignore */ }
+        } finally {
+          setBusy(false)
+        }
+      }
+      return h('button', {
+        type: 'button',
+        title: T.rewindHint,
+        'aria-label': T.rewindTitle,
+        disabled: busy,
+        onClick,
+        style: {
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          width: 24, height: 24, padding: 0, border: 'none', background: 'transparent',
+          color: 'inherit', cursor: busy ? 'default' : 'pointer', borderRadius: 6,
+          opacity: busy ? 0.45 : 0.8, flex: '0 0 auto',
+        },
+      }, h('svg', {
+        width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
+      }, h('path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }), h('path', { d: 'M3 3v5h5' })))
+    }
+
     // Direct DOM fork folding: nest child rows under their parent, show a
     // round chevron toggle on the parent and a "fork" chip on children.
     function installForkDom() {
@@ -1204,6 +1255,15 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         // Load prefs (sound + fork links) and record ordinary forks.
         void refreshPrefs()
+        try {
+          const uw = ctx.get ? ctx.get('uiWorkspace') : undefined
+          if (uw) workspaceApi = uw
+        } catch (e) { /* ignore */ }
+        try {
+          ctx.inject(['uiWorkspace'], (scope) => {
+            try { workspaceApi = scope.uiWorkspace || (scope.get && scope.get('uiWorkspace')) || workspaceApi } catch (e) { /* ignore */ }
+          })
+        } catch (e) { /* ignore */ }
         installForkDom()
         installSoundWatcher(ctx)
         ctx.inject(['sessions'], (scope) => {
@@ -1258,6 +1318,14 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: 'session-date-folders-rename-dialog', order: 60,
         }, () => h(RenameDialog, {})))
+
+        // 4.5) Message actions: "倒回至此处" on user and assistant messages.
+        ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register({
+          name: 'conversation.chat.user-actions', id: 'session-date-folders-rewind-user', order: 30,
+        }, (props) => h(RewindAction, props)))
+        ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
+          name: 'conversation.chat.assistant-actions', id: 'session-date-folders-rewind-assistant', order: 25,
+        }, (props) => h(RewindAction, props)))
 
         // 4) 会话右键菜单：一级「打开会话文件夹」+ 一级「重命名文件夹 ›」二级菜单
         //    （用会话标题命名 / 自定义命名… / 取消标题命名）。

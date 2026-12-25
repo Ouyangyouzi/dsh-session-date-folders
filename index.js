@@ -564,6 +564,44 @@ export function apply(ctx, config) {
     return { ok: true, folder }
   }
 
+  /**
+   * 倒回至某条消息之前：用 sessionController.fork 在目标消息的 seq 前截断，
+   * 生成一个只包含该消息之前历史的新会话（DSH 0.3 已移除官方 rewind）。
+   */
+  async function rewindToMessage(sessionId, messageId) {
+    const sid = String(sessionId ?? '')
+    const mid = String(messageId ?? '')
+    if (!sid || !mid) return { ok: false, error: '无效的会话或消息' }
+    let session
+    try { session = ctx.get('sessions')?.get?.(sid) } catch { session = undefined }
+    if (!session) return { ok: false, error: '请先打开这个会话。' }
+    let events = []
+    try { events = session.snapshotEvents ? session.snapshotEvents() : (session.events || []) } catch { events = [] }
+    let targetSeq = -1
+    for (const ev of events) {
+      if (!ev || typeof ev.seq !== 'number') continue
+      if (ev.type === 'user/message' && ev.data && ev.data.id === mid) { targetSeq = ev.seq; break }
+      if (ev.type === 'assistant/message' && ev.data && ev.data.message && ev.data.message.id === mid) { targetSeq = ev.seq; break }
+    }
+    if (targetSeq < 0) return { ok: false, error: '没有找到这条消息。' }
+    if (targetSeq === 0) return { ok: false, error: '不能倒回到第一条消息之前。' }
+    const atSeq = targetSeq - 1
+    const controller = ctx.get('sessionController')
+    if (!controller || typeof controller.fork !== 'function') {
+      return { ok: false, error: '当前环境不支持倒回（缺少 sessionController）。' }
+    }
+    let result
+    try {
+      result = await controller.fork({ sessionId: sid, atSeq })
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) }
+    }
+    const childId = result && result.sessionId
+    if (!childId) return { ok: false, error: '倒回失败。' }
+    ctx.logger?.info?.(`session-date-folders: 倒回会话 ${sid} 至 seq ${atSeq} -> ${childId}`)
+    return { ok: true, sessionId: childId, sourceSessionId: sid, atSeq }
+  }
+
   // ── 偏好操作：提示音 / 分叉会话折叠 ─────────────────────────────────────
   async function prefsGet() {
     const prefs = await loadPrefs()
@@ -656,6 +694,7 @@ export function apply(ctx, config) {
           else if (body.op === 'rename') result = await renameSessionFolder(body.sessionId, body.name)
           else if (body.op === 'open') result = openSessionFolder(body.sessionId)
           else if (body.op === 'delete-folder') result = await deleteSessionFolder(body.sessionId)
+          else if (body.op === 'rewind') result = await rewindToMessage(body.sessionId, body.messageId)
           else if (body.op === 'prefs-get') result = await prefsGet()
           else if (body.op === 'sound-set') result = await soundSet(body.value)
           else if (body.op === 'volume-set') result = await volumeSet(body.value)
