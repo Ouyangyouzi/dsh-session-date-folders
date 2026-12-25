@@ -553,33 +553,94 @@ export function apply(ctx, config) {
   }
 
   /** 在资源管理器里打开该会话的文件夹。 */
-  /** 解析会话要打开的文件夹：优先会话自己的文件夹，没有则用它的工作区根目录。 */
+  /** 从现有会话文件夹名（<日期>-<名字>）或日期戳推出会话日期前缀。 */
+  function datePrefixFromFolderName(name) {
+    const m = /^(\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})(?:-|$)/.exec(String(name || ''))
+    return m ? m[1] : null
+  }
+  /** 由会话创建时间生成与新建文件夹一致的日期前缀（本地时间）。 */
+  function datePrefixFromCreatedAt(createdAt) {
+    const ms = Number(createdAt)
+    if (!Number.isFinite(ms) || ms <= 0) return null
+    const d = new Date(ms)
+    const p = (n) => String(n).padStart(2, '0')
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '-' + p(d.getHours()) + '-' + p(d.getMinutes()) + '-' + p(d.getSeconds())
+  }
+  /** 在工作区根目录下查找属于该会话的日期文件夹：按日期前缀或已存映射匹配。 */
+  async function findSessionFolderUnderRoot(root, datePrefix, knownFolder) {
+    if (!root) return null
+    let names = []
+    try {
+      const entries = await readdir(root, { withFileTypes: true })
+      for (const e of entries) if (e.isDirectory()) names.push(e.name)
+    } catch { return null }
+    if (datePrefix) {
+      for (const n of names) if (n === datePrefix) return join(root, n)
+      for (const n of names) if (n.startsWith(datePrefix + '-')) return join(root, n)
+    }
+    if (knownFolder) {
+      const base = basename(knownFolder)
+      for (const n of names) if (n === base || n.startsWith(base + '-')) return join(root, n)
+      for (const n of names) {
+        const prefix = datePrefixFromFolderName(n)
+        if (prefix && knownFolder.includes(prefix)) return join(root, n)
+      }
+    }
+    return null
+  }
+  /**
+   * 解析会话要打开的文件夹：
+   * 1) 会话当前工作目录已经切到自己的日期文件夹（非根目录）→ 打开它；
+   * 2) 已存文件夹映射（存在则用）；
+   * 3) 工作区根目录下已存在属于本会话的日期文件夹（按会话日期/映射名匹配）；
+   * 4) 都没有时：若会话有工作区根目录，新建该会话的日期文件夹再打开（进入会话文件夹内部）。
+   */
   async function resolveOpenFolder(sessionId) {
     const id = String(sessionId ?? '')
     if (!id) return { ok: false, error: '无效的会话' }
     let agent
     try { agent = ctx.get('agents')?.get?.(id) } catch { agent = undefined }
     const session = sessionOf(agent)
+    let root = null
+    let current = null
+    let createdAt = 0
     if (agent && session) {
-      const root = originalRoot(session)
-      const cur = ctx.workingDirectory.get(session)
-      let folder = null
-      if (root && cur && resolvePath(cur) !== resolvePath(root)) folder = cur
-      if (!folder) folder = root || cur || null
-      if (folder) return { ok: true, folder }
+      root = originalRoot(session)
+      current = ctx.workingDirectory.get(session)
+      createdAt = Number(session?.header?.createdAt) || 0
+      if (root && current && resolvePath(current) !== resolvePath(root)) return { ok: true, folder: current }
     }
     const prefs = await loadPrefs()
-    if (prefs.folders[id]) {
-      try { if ((await stat(prefs.folders[id])).isDirectory()) return { ok: true, folder: prefs.folders[id] } } catch { /* ignore */ }
+    const known = prefs.folders[id] || null
+    if (known) {
+      try { if ((await stat(known)).isDirectory()) return { ok: true, folder: known } } catch { /* ignore */ }
     }
-    try {
-      const persist = ctx.get('sessionPersistence')
-      if (persist && typeof persist.stat === 'function') {
-        const snap = await persist.stat(id)
-        const cwd = snap && snap.header && snap.header.cwd
-        if (typeof cwd === 'string' && cwd !== '') return { ok: true, folder: cwd }
+    if (!root) {
+      try {
+        const persist = ctx.get('sessionPersistence')
+        if (persist && typeof persist.stat === 'function') {
+          const snap = await persist.stat(id)
+          const h = snap && snap.header
+          if (h) {
+            if (typeof h.cwd === 'string' && h.cwd !== '') root = h.cwd
+            createdAt = createdAt || Number(h.createdAt) || 0
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    if (root) {
+      const datePrefix = createdAt ? datePrefixFromCreatedAt(createdAt) : null
+      const existing = await findSessionFolderUnderRoot(root, datePrefix, known)
+      if (existing) return { ok: true, folder: existing }
+      if (datePrefix) {
+        try {
+          const folder = await uniqueFolder(root, datePrefix)
+          return { ok: true, folder: folder }
+        } catch { /* ignore */ }
       }
-    } catch { /* ignore */ }
+      return { ok: true, folder: root }
+    }
+    if (current) return { ok: true, folder: current }
     return { ok: false, error: '找不到这个会话的文件夹。' }
   }
 
