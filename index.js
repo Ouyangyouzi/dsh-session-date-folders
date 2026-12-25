@@ -22,7 +22,7 @@
  * 文件夹命名可配置：日期时间戳（默认）或会话标题；标题为空时退回日期戳。
  */
 
-import { mkdir, readdir, stat, rename, copyFile, unlink, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, stat, rename, copyFile, unlink, readFile, writeFile, rm } from 'node:fs/promises'
 import { resolve as resolvePath, dirname, join, basename, extname } from 'node:path'
 import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
@@ -63,6 +63,15 @@ function prefsPath() {
 function normalizePrefs(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
   const sound = SOUND_VALUES.includes(src.sound) ? src.sound : 'chime'
+  const volumeRaw = Number(src.volume)
+  const volume = Number.isFinite(volumeRaw) ? Math.max(0, Math.min(1, volumeRaw)) : 0.8
+  const deleteFolderOnDelete = src.deleteFolderOnDelete === true
+  const folders = {}
+  if (src.folders && typeof src.folders === 'object' && !Array.isArray(src.folders)) {
+    for (const [sessionId, folder] of Object.entries(src.folders)) {
+      if (typeof sessionId === 'string' && sessionId !== '' && typeof folder === 'string' && folder !== '') folders[sessionId] = folder
+    }
+  }
   const links = {}
   if (src.links && typeof src.links === 'object' && !Array.isArray(src.links)) {
     for (const [parentId, children] of Object.entries(src.links)) {
@@ -77,7 +86,7 @@ function normalizePrefs(raw) {
       if (typeof parentId === 'string' && parentId !== '' && value === true) collapsed[parentId] = true
     }
   }
-  return { sound, links, collapsed }
+  return { sound, volume, deleteFolderOnDelete, folders, links, collapsed }
 }
 
 let prefsCache = null
@@ -98,6 +107,34 @@ async function savePrefs() {
   await mkdir(dirname(file), { recursive: true })
   await writeFile(file, JSON.stringify(prefsCache, null, 2), 'utf8')
   return prefsCache
+}
+
+/** 记住某个会话对应的文件夹（用于「删除会话时同时删除文件夹」）。 */
+async function rememberFolder(sessionId, folder) {
+  const id = String(sessionId ?? '')
+  if (!id || typeof folder !== 'string' || folder === '') return
+  try {
+    const prefs = await loadPrefs()
+    if (prefs.folders[id] === folder) return
+    prefs.folders[id] = folder
+    await savePrefs()
+  } catch { /* ignore */ }
+}
+
+/** 会话日志目录是否还存在（区分“会话被删除”与“Host 关闭”。 */
+async function sessionLogDirExists(sessionId) {
+  const home = process.env.DSH_HOME || join(process.env.USERPROFILE || process.cwd(), '.dsh')
+  const root = join(home, 'sessions')
+  let dirs
+  try { dirs = await readdir(root, { withFileTypes: true }) } catch { return false }
+  for (const d of dirs) {
+    if (!d.isDirectory()) continue
+    try {
+      const st = await stat(join(root, d.name, String(sessionId)))
+      if (st.isDirectory()) return true
+    } catch { /* continue */ }
+  }
+  return false
 }
 
 /** 内置的“写文件”工具：用工作目录切换 + 重试来归位。 */
@@ -355,6 +392,7 @@ export function apply(ctx, config) {
     const folder = await uniqueFolder(root, baseName(naming, ctx, session))
     await ctx.workingDirectory.set(agent, folder)
     redirected.add(session)
+    await rememberFolder(session.id, folder)
     ctx.logger?.info?.(`session-date-folders: Session ${String(session.id)} now writes in ${folder}`)
     return folder
   }
@@ -437,6 +475,7 @@ export function apply(ctx, config) {
     if (!root || !folder || resolvePath(folder) === resolvePath(root)) {
       return { ok: false, error: '这个会话还没有生成文件夹。' }
     }
+    void rememberFolder(session.id, folder)
     return { ok: true, agent, session, folder }
   }
 
@@ -466,6 +505,7 @@ export function apply(ctx, config) {
     const target = await pathIfFree(parent, nextBase)
     await rename(folder, target)
     await ctx.workingDirectory.set(agent, target)
+    await rememberFolder(session.id, target)
     ctx.logger?.info?.(`session-date-folders: 会话 ${String(session.id)} 文件夹改名为 ${target}`)
     return { ok: true, folder: target, name: basename(target) }
   }
@@ -489,6 +529,22 @@ export function apply(ctx, config) {
     if (!SOUND_VALUES.includes(value)) return { ok: false, error: '未知的提示音' }
     const prefs = await loadPrefs()
     prefs.sound = value
+    await savePrefs()
+    return { ok: true, ...prefs }
+  }
+
+  async function volumeSet(value) {
+    const v = Number(value)
+    if (!Number.isFinite(v)) return { ok: false, error: '无效的音量' }
+    const prefs = await loadPrefs()
+    prefs.volume = Math.max(0, Math.min(1, v))
+    await savePrefs()
+    return { ok: true, ...prefs }
+  }
+
+  async function deleteFolderSet(value) {
+    const prefs = await loadPrefs()
+    prefs.deleteFolderOnDelete = value === true
     await savePrefs()
     return { ok: true, ...prefs }
   }
@@ -556,6 +612,8 @@ export function apply(ctx, config) {
           else if (body.op === 'open') result = openSessionFolder(body.sessionId)
           else if (body.op === 'prefs-get') result = await prefsGet()
           else if (body.op === 'sound-set') result = await soundSet(body.value)
+          else if (body.op === 'volume-set') result = await volumeSet(body.value)
+          else if (body.op === 'delete-folder-set') result = await deleteFolderSet(body.value === true)
           else if (body.op === 'fork-link-add') result = await forkLinkAdd(body.parentId, body.childId)
           else if (body.op === 'fork-toggle') result = await forkToggle(body.parentId, body.collapsed === true)
           else { sendJson(res, 400, { ok: false, error: 'unknown op' }); return }
@@ -589,6 +647,7 @@ export function apply(ctx, config) {
       const folder = await uniqueFolder(root, baseName(naming, ctx, session))
       await ctx.workingDirectory.set(agent, folder)
       redirected.add(session)
+      await rememberFolder(session.id, folder)
 
       ctx.logger?.info?.(`session-date-folders: Session ${String(session.id)} now writes in ${folder}`)
       return {
@@ -614,6 +673,61 @@ export function apply(ctx, config) {
       await sweepOutputs(agent, session)
     } catch (error) {
       ctx.logger?.warn?.(`session-date-folders: 回合结束回收失败：${String(error && error.message ? error.message : error)}`)
+    }
+  })
+
+  // 已有文件夹的会话（打开时）也记住映射，供删除时清理。
+  ctx.on('agent/created', async (payload) => {
+    try {
+      const agent = payload && payload.agent
+      const session = sessionOf(agent)
+      if (!session) return
+      const root = originalRoot(session)
+      const folder = ctx.workingDirectory.get(session)
+      if (root && folder && resolvePath(folder) !== resolvePath(root)) await rememberFolder(session.id, folder)
+    } catch { /* ignore */ }
+  })
+
+  // 删除会话（归档清理/删除按钮）时：按设置决定是否删除其文件夹，并清理分叉链接。
+  ctx.on('api-session/removed', async (sessionId) => {
+    try {
+      const id = String(sessionId ?? '')
+      if (!id) return
+      const prefs = await loadPrefs()
+      let changed = false
+      const folder = prefs.folders[id]
+      if (folder) {
+        if (prefs.deleteFolderOnDelete) {
+          await new Promise((resolve) => setTimeout(resolve, 200))
+          const stillExists = await sessionLogDirExists(id)
+          if (!stillExists) {
+            try {
+              await rm(folder, { recursive: true, force: true })
+              ctx.logger?.info?.(`session-date-folders: 会话 ${id} 已删除，同时删除文件夹 ${folder}`)
+              delete prefs.folders[id]
+              changed = true
+            } catch (error) {
+              ctx.logger?.warn?.(`session-date-folders: 删除文件夹 ${folder} 失败：${String(error && error.message ? error.message : error)}`)
+            }
+          }
+        } else {
+          delete prefs.folders[id]
+          changed = true
+        }
+      }
+      for (const [pid, kids] of Object.entries(prefs.links)) {
+        if (pid === id) { delete prefs.links[pid]; changed = true; continue }
+        const next = kids.filter((k) => k !== id)
+        if (next.length !== kids.length) {
+          if (next.length > 0) prefs.links[pid] = next
+          else delete prefs.links[pid]
+          changed = true
+        }
+      }
+      if (prefs.collapsed[id]) { delete prefs.collapsed[id]; changed = true }
+      if (changed) await savePrefs()
+    } catch (error) {
+      ctx.logger?.warn?.(`session-date-folders: 处理会话删除失败：${String(error && error.message ? error.message : error)}`)
     }
   })
 }

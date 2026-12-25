@@ -4,16 +4,16 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
-    // The Host settings namespace for this bundle's row: the profile entry id
-    // (`include:<patchId>`). Reading/writing config goes through this namespace.
-    const NAMESPACE = 'include:session-date-folders'
+    // The Host settings namespace for this bundle's row. DSH 0.3 uses the row id
+    // (`session-date-folders`); older builds used the profile entry id. Try both.
+    const NAMESPACE_CANDIDATES = ['session-date-folders', 'include:session-date-folders']
     const VALUE_PATH = 'naming'
 
     // Shared copy. Kept inline so the client half has no extra files.
     const T = {
-      navLabel: '会话文件夹与提示音',
-      sectionTitle: '会话文件夹与提示音',
-      sectionDesc: '每个会话第一次保存文件时，自动为它建一个文件夹，把该会话生成的文件放进去。这里设置文件夹的命名方式。',
+      navLabel: '会话文件夹设置',
+      sectionTitle: '会话文件夹设置',
+      sectionDesc: '每个会话第一次保存文件时，自动为它建一个文件夹，把该会话生成的文件放进去。这里设置文件夹的命名方式、删除行为与通知音。',
       panelTitle: '会话文件夹命名方式',
       panelIntro:
         '每个会话第一次保存文件时，会自动建一个文件夹来放它的文件。下面选择文件夹用什么名字。',
@@ -50,8 +50,13 @@ window.__ModuleLoader__.load({
       dlgBusy: '正在重命名…',
       dlgEmpty: '名字不能为空',
       dlgFail: '重命名失败',
-      soundTitle: '会话完成提示音',
-      soundIntro: '任何会话完成（回合结束）时播放提示音。选一个喜欢的，可点「试听」；浏览器需要一次点击后才会出声。',
+      tabFolder: '文件夹',
+      tabSound: '会话通知音',
+      soundTitle: '会话通知音',
+      soundIntro: '任何会话回复结束（回合完成）时播放通知音。选一个喜欢的，可点「试听」。',
+      volumeLabel: '音量',
+      deleteTitle: '删除会话时同时删除文件夹',
+      deleteDesc: '开启后，在会话里删除（移到回收站/彻底删除）该会话时，同时删除它在磁盘上的文件夹。默认关闭。',
       soundOff: '关闭',
       soundDing: '叮',
       soundDingDong: '叮咚',
@@ -113,13 +118,15 @@ window.__ModuleLoader__.load({
       })
     }
 
-    // ── Preferences: completion sound + fork-fold links ────────────────────
-    const prefsStore = createStore({ loaded: false, sound: 'off', links: {}, collapsed: {} })
+    // ── Preferences: completion sound + fork-fold links + delete behaviour ──
+    const prefsStore = createStore({ loaded: false, sound: 'chime', volume: 0.8, deleteFolderOnDelete: false, links: {}, collapsed: {} })
     function applyPrefs(data) {
       if (!data) return
       prefsStore.set({
         loaded: true,
-        sound: data.sound || 'off',
+        sound: data.sound || 'chime',
+        volume: typeof data.volume === 'number' ? data.volume : 0.8,
+        deleteFolderOnDelete: data.deleteFolderOnDelete === true,
         links: data.links || {},
         collapsed: data.collapsed || {},
       })
@@ -136,50 +143,84 @@ window.__ModuleLoader__.load({
       try { applyPrefs(await postApi({ op: 'fork-toggle', parentId, collapsed })) } catch (e) { /* ignore */ }
     }
 
-    // Synthesize notification sounds with WebAudio (no audio files to ship).
-    let soundCtx = null
+    // 用 HTMLAudio + 内联 WAV 播放（比 WebAudio 更稳，音量直接可控）
+    const SOUND_SEGMENTS = {
+      ding: [[880, 0, 0.35]],
+      dingdong: [[784, 0, 0.25], [587, 0.18, 0.45]],
+      chime: [[523.25, 0, 0.35], [659.25, 0.12, 0.35], [783.99, 0.24, 0.6]],
+      pop: [[600, 0, 0.15], [900, 0.06, 0.2]],
+    }
+    const soundUrlCache = {}
+    function makeToneWav(segments) {
+      const sampleRate = 44100
+      const total = (segments && segments.length ? Math.max(...segments.map((s) => s[1] + s[2])) : 0.02) + 0.05
+      const len = Math.floor(total * sampleRate)
+      const data = new Float32Array(len)
+      for (const [freq, start, dur] of segments) {
+        const s0 = Math.floor(start * sampleRate)
+        const n = Math.floor(dur * sampleRate)
+        for (let i = 0; i < n && s0 + i < len; i++) {
+          const t = i / sampleRate
+          const env = Math.min(1, i / (sampleRate * 0.008)) * Math.exp(-t * 5)
+          data[s0 + i] += Math.sin(2 * Math.PI * freq * t) * env * 0.6
+        }
+      }
+      const buf = new ArrayBuffer(44 + len * 2)
+      const view = new DataView(buf)
+      const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)) }
+      writeStr(0, 'RIFF'); view.setUint32(4, 36 + len * 2, true); writeStr(8, 'WAVE'); writeStr(12, 'fmt ')
+      view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
+      view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true)
+      writeStr(36, 'data'); view.setUint32(40, len * 2, true)
+      for (let i = 0; i < len; i++) {
+        const v = Math.max(-1, Math.min(1, data[i]))
+        view.setInt16(44 + i * 2, Math.round(v * 32767), true)
+      }
+      const bytes = new Uint8Array(buf)
+      let binary = ''
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
+      return 'data:audio/wav;base64,' + btoa(binary)
+    }
     function playSound(kind) {
       if (!kind || kind === 'off') return
       try {
-        const AC = window.AudioContext || window.webkitAudioContext
-        if (!AC) return
-        if (!soundCtx) soundCtx = new AC()
-        if (soundCtx.state === 'suspended') { try { soundCtx.resume() } catch (e) {} }
-        const t0 = soundCtx.currentTime
-        const note = (freq, start, dur, type, gain) => {
-          const osc = soundCtx.createOscillator()
-          const g = soundCtx.createGain()
-          osc.type = type || 'sine'
-          osc.frequency.setValueAtTime(freq, t0 + start)
-          g.gain.setValueAtTime(0.0001, t0 + start)
-          g.gain.exponentialRampToValueAtTime(gain || 0.14, t0 + start + 0.02)
-          g.gain.exponentialRampToValueAtTime(0.0001, t0 + start + dur)
-          osc.connect(g); g.connect(soundCtx.destination)
-          osc.start(t0 + start); osc.stop(t0 + start + dur + 0.05)
-        }
-        if (kind === 'ding') note(880, 0, 0.3)
-        else if (kind === 'dingdong') { note(784, 0, 0.22); note(587, 0.18, 0.4) }
-        else if (kind === 'chime') { note(523.25, 0, 0.3); note(659.25, 0.12, 0.3); note(783.99, 0.24, 0.5) }
-        else if (kind === 'pop') { note(600, 0, 0.12, 'triangle', 0.16); note(900, 0.06, 0.18, 'triangle', 0.12) }
+        const url = soundUrlCache[kind] || (soundUrlCache[kind] = makeToneWav(SOUND_SEGMENTS[kind] || SOUND_SEGMENTS.chime))
+        const audio = new Audio(url)
+        const vol = Number(prefsStore.get().volume)
+        audio.volume = Number.isFinite(vol) ? Math.max(0, Math.min(1, vol)) : 0.8
+        const p = audio.play()
+        if (p && typeof p.catch === 'function') p.catch(() => {})
       } catch (e) { /* ignore */ }
     }
     async function saveSound(val) {
       try { applyPrefs(await postApi({ op: 'sound-set', value: val })) } catch (e) { /* ignore */ }
       playSound(val === 'off' ? 'ding' : val)
     }
-    // Unlock WebAudio on the first user gesture so completion sounds can play.
+    async function saveVolume(v) {
+      try { applyPrefs(await postApi({ op: 'volume-set', value: v })) } catch (e) { /* ignore */ }
+    }
+    async function saveDeleteFolder(v) {
+      try { applyPrefs(await postApi({ op: 'delete-folder-set', value: v })) } catch (e) { /* ignore */ }
+    }
+    // Unlock HTML audio playback on the first user gesture (silent clip), so
+    // completion sounds are allowed later without requiring another click.
     if (typeof document !== 'undefined') {
-      const unlockAudio = () => {
+      let audioUnlocked = false
+      const unlock = () => {
+        if (audioUnlocked) return
+        audioUnlocked = true
         try {
-          const AC = window.AudioContext || window.webkitAudioContext
-          if (!AC) return
-          if (!soundCtx) soundCtx = new AC()
-          if (soundCtx.state === 'suspended') soundCtx.resume().catch(() => {})
+          const a = new Audio(makeToneWav([]))
+          a.volume = 0
+          const p = a.play()
+          if (p && typeof p.catch === 'function') p.catch(() => {})
         } catch (e) { /* ignore */ }
+        document.removeEventListener('pointerdown', unlock, true)
+        document.removeEventListener('keydown', unlock, true)
       }
       try {
-        document.addEventListener('pointerdown', unlockAudio, { capture: true })
-        document.addEventListener('keydown', unlockAudio, { capture: true })
+        document.addEventListener('pointerdown', unlock, true)
+        document.addEventListener('keydown', unlock, true)
       } catch (e) { /* ignore */ }
     }
 
@@ -211,7 +252,7 @@ window.__ModuleLoader__.load({
         title: T.forkTitle,
         style: {
           fontSize: 10, lineHeight: '16px', opacity: 0.6, padding: '0 4px', borderRadius: 6,
-          background: 'var(--dsw-alias-surface-weak, rgba(127,127,127,0.12))', whiteSpace: 'nowrap',
+          background: 'var(--dsw-alias-bg-layer-2)', whiteSpace: 'nowrap',
         },
       }, 'fork ' + kids.length)
     }
@@ -273,6 +314,18 @@ window.__ModuleLoader__.load({
       const prefs = usePrefs()
       const [saving, setSaving] = React.useState(false)
       React.useEffect(() => { if (!prefs.loaded) refreshPrefs() }, [prefs.loaded])
+      const [volume, setVolume] = React.useState(typeof prefs.volume === 'number' ? prefs.volume : 0.8)
+      const volTimer = React.useRef(null)
+      React.useEffect(() => { if (typeof prefs.volume === 'number') setVolume(prefs.volume) }, [prefs.volume])
+      const changeVolume = (v) => {
+        setVolume(v)
+        if (volTimer.current) clearTimeout(volTimer.current)
+        volTimer.current = setTimeout(() => {
+          saveVolume(v)
+          const snd = prefsStore.get().sound
+          playSound(snd === 'off' ? 'ding' : snd)
+        }, 180)
+      }
       const options = [
         ['off', '🔇', T.soundOff],
         ['ding', '🔔', T.soundDing],
@@ -287,9 +340,9 @@ window.__ModuleLoader__.load({
       }
       return h('div', {
         style: {
-          border: '1px solid var(--dsw-alias-border, #e3e6ea)', borderRadius: 14,
+          border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 14,
           padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 12,
-          background: 'var(--dsw-alias-surface, #ffffff)',
+          background: 'var(--dsw-alias-bg-layer-1)',
         },
       },
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
@@ -306,20 +359,31 @@ window.__ModuleLoader__.load({
                 display: 'flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 10,
                 cursor: saving ? 'default' : 'pointer', font: 'inherit', fontSize: 13,
                 fontWeight: active ? 700 : 500,
-                border: active ? '2px solid var(--dsw-alias-accent, #2b5fd9)' : '1px solid var(--dsw-alias-border, #d5d9e0)',
-                background: active ? 'var(--dsw-alias-accent-weak, #eaf1ff)' : 'var(--dsw-alias-surface, #ffffff)',
-                color: 'var(--dsw-alias-text, #1d2129)',
+                border: active ? '2px solid var(--dsw-alias-brand-primary)' : '1px solid var(--dsw-alias-border-l1)',
+                background: active ? 'var(--dsw-alias-bg-layer-2)' : 'var(--dsw-alias-bg-layer-1)',
+                color: 'var(--dsw-alias-label-primary)',
               },
             }, emoji + ' ' + label)
           }),
+        ),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
+          h('span', { style: { fontSize: 13, opacity: 0.8, minWidth: 44 } }, T.volumeLabel),
+          h('input', {
+            type: 'range', min: 0, max: 100, step: 1,
+            value: Math.round(volume * 100),
+            'aria-label': T.volumeLabel,
+            onChange: (e) => changeVolume(Number(e.target.value) / 100),
+            style: { flex: 1, maxWidth: 260, accentColor: 'var(--dsw-alias-brand-primary)' },
+          }),
+          h('span', { style: { fontSize: 12, opacity: 0.7, minWidth: 36 } }, Math.round(volume * 100) + '%'),
         ),
         h('button', {
           type: 'button',
           onClick: () => playSound(prefs.sound === 'off' ? 'ding' : prefs.sound),
           style: {
             alignSelf: 'flex-start', padding: '6px 12px', borderRadius: 8, cursor: 'pointer',
-            font: 'inherit', fontSize: 12, border: '1px solid var(--dsw-alias-border, #d5d9e0)',
-            background: 'var(--dsw-alias-surface-weak, #f5f7fa)', color: 'inherit',
+            font: 'inherit', fontSize: 12, border: '1px solid var(--dsw-alias-border-l1)',
+            background: 'var(--dsw-alias-bg-layer-2)', color: 'inherit',
           },
         }, '▶ ' + T.soundTest),
       )
@@ -358,9 +422,9 @@ window.__ModuleLoader__.load({
       h('div', {
         role: 'dialog', 'aria-modal': 'true', 'aria-label': T.dlgTitle,
         style: {
-          width: 'min(440px, 92vw)', background: 'var(--dsw-alias-surface, #fff)',
-          color: 'var(--dsw-alias-text, #1d2129)',
-          border: '1px solid var(--dsw-alias-border, #d5d9e0)', borderRadius: 16,
+          width: 'min(440px, 92vw)', background: 'var(--dsw-alias-bg-layer-1)',
+          color: 'var(--dsw-alias-label-primary)',
+          border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 16,
           padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: 14,
           boxShadow: '0 12px 40px rgba(0,0,0,0.28)',
         },
@@ -375,8 +439,8 @@ window.__ModuleLoader__.load({
             onChange: (e) => setName(e.target.value),
             style: {
               padding: '10px 12px', borderRadius: 10, fontSize: 14, font: 'inherit',
-              border: '1px solid var(--dsw-alias-border, #d5d9e0)',
-              background: 'var(--dsw-alias-surface, #fff)', color: 'inherit',
+              border: '1px solid var(--dsw-alias-border-l1)',
+              background: 'var(--dsw-alias-bg-layer-1)', color: 'inherit',
             },
           }),
           h('button', {
@@ -384,21 +448,21 @@ window.__ModuleLoader__.load({
             onClick: () => setName(st.title || ''),
             style: {
               alignSelf: 'flex-start', padding: '5px 10px', borderRadius: 8, cursor: 'pointer',
-              fontSize: 12, font: 'inherit', border: '1px solid var(--dsw-alias-border, #d5d9e0)',
-              background: 'var(--dsw-alias-surface-weak, #f5f7fa)', color: 'inherit',
+              fontSize: 12, font: 'inherit', border: '1px solid var(--dsw-alias-border-l1)',
+              background: 'var(--dsw-alias-bg-layer-2)', color: 'inherit',
             },
           }, '「' + T.dlgUseTitle + '」'),
         ),
         h('div', { style: { fontSize: 12, opacity: 0.8 } },
           T.dlgPreviewPrefix, h('b', null, previewName(name, st.datePrefix))),
-        st.error ? h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-danger, #d4380d)' } }, st.error) : null,
+        st.error ? h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' } }, st.error) : null,
         h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 } },
           h('button', {
             type: 'button', onClick: close, disabled: st.busy,
             style: {
               padding: '8px 16px', borderRadius: 10, cursor: st.busy ? 'default' : 'pointer',
-              font: 'inherit', fontSize: 14, border: '1px solid var(--dsw-alias-border, #d5d9e0)',
-              background: 'var(--dsw-alias-surface, #fff)', color: 'inherit',
+              font: 'inherit', fontSize: 14, border: '1px solid var(--dsw-alias-border-l1)',
+              background: 'var(--dsw-alias-bg-layer-1)', color: 'inherit',
             },
           }, T.dlgCancel),
           h('button', {
@@ -406,8 +470,8 @@ window.__ModuleLoader__.load({
             style: {
               padding: '8px 16px', borderRadius: 10, cursor: st.busy ? 'default' : 'pointer',
               font: 'inherit', fontSize: 14, fontWeight: 600,
-              border: '1px solid var(--dsw-alias-accent, #2b5fd9)',
-              background: 'var(--dsw-alias-accent, #2b5fd9)', color: '#fff',
+              border: '1px solid var(--dsw-alias-brand-primary)',
+              background: 'var(--dsw-alias-brand-primary)', color: '#fff',
             },
           }, st.busy ? T.dlgBusy : T.dlgConfirm),
         ),
@@ -424,10 +488,10 @@ window.__ModuleLoader__.load({
     function StatusLine(props) {
       const { saving, failed } = props
       if (failed) {
-        return h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-danger, #d4380d)' } }, T.failed)
+        return h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' } }, T.failed)
       }
       if (saving) return h('span', { style: { fontSize: 12, opacity: 0.7 } }, T.saving)
-      return h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-positive, #237804)' } }, T.saved)
+      return h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-success-primary)' } }, T.saved)
     }
 
     function BigChoice(props) {
@@ -443,12 +507,12 @@ window.__ModuleLoader__.load({
           padding: '14px 16px', borderRadius: 14, textAlign: 'left', font: 'inherit',
           cursor: disabled ? 'default' : 'pointer', minHeight: 62,
           border: active
-            ? '2px solid var(--dsw-alias-accent, #2b5fd9)'
-            : '2px solid var(--dsw-alias-border, #d5d9e0)',
+            ? '2px solid var(--dsw-alias-brand-primary)'
+            : '2px solid var(--dsw-alias-border-l1)',
           background: active
-            ? 'var(--dsw-alias-accent-weak, #eaf1ff)'
-            : 'var(--dsw-alias-surface, #ffffff)',
-          color: 'var(--dsw-alias-text, #1d2129)',
+            ? 'var(--dsw-alias-bg-layer-2)'
+            : 'var(--dsw-alias-bg-layer-1)',
+          color: 'var(--dsw-alias-label-primary)',
         },
       },
         h('span', { 'aria-hidden': true, style: { fontSize: 28, lineHeight: 1 } }, emoji),
@@ -522,7 +586,7 @@ window.__ModuleLoader__.load({
             active: naming === 'title', disabled, onClick: () => choose('title'),
           }),
         ),
-        !writable ? h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-danger, #d4380d)' } }, T.readOnly) : null,
+        !writable ? h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' } }, T.readOnly) : null,
         touched ? h(StatusLine, { saving, failed }) : null,
         h(SoundPicker, {}))
     }
@@ -545,17 +609,35 @@ window.__ModuleLoader__.load({
           return undefined
         }
         if (!svc || typeof svc.get !== 'function') return undefined
-        let f
-        try {
-          f = svc.get(NAMESPACE)
-        } catch (e) {
-          return undefined
+        const forms = []
+        for (const ns of NAMESPACE_CANDIDATES) {
+          try {
+            const f = svc.get(ns)
+            if (f) forms.push(f)
+          } catch (e) { /* try next */ }
         }
-        if (!f) return undefined
-        setForm(f)
-        const update = () => setSnap(f.getSnapshot ? f.getSnapshot() : null)
-        update()
-        return typeof f.subscribe === 'function' ? f.subscribe(update) : undefined
+        if (forms.length === 0) return undefined
+        const pick = () => {
+          let chosen = forms[0]
+          for (const f of forms) {
+            const s = f.getSnapshot ? f.getSnapshot() : null
+            if (s && s.status === 'ready') { chosen = f; break }
+          }
+          if (chosen !== forms[0]) {
+            const firstSnap = forms[0].getSnapshot ? forms[0].getSnapshot() : null
+            if (!firstSnap || firstSnap.status === 'unavailable') {
+              for (const f of forms) {
+                const s = f.getSnapshot ? f.getSnapshot() : null
+                if (s && s.status !== 'unavailable') { chosen = f; break }
+              }
+            }
+          }
+          setForm(chosen)
+          setSnap(chosen.getSnapshot ? chosen.getSnapshot() : null)
+        }
+        pick()
+        const offs = forms.map((f) => (typeof f.subscribe === 'function' ? f.subscribe(pick) : null)).filter(Boolean)
+        return () => offs.forEach((off) => off())
       }, [ctx])
 
       return { form, snap }
@@ -571,12 +653,12 @@ window.__ModuleLoader__.load({
           cursor: disabled ? 'default' : 'pointer', font: 'inherit', fontSize: 13,
           fontWeight: active ? 700 : 500,
           border: active
-            ? '2px solid var(--dsw-alias-accent, #2b5fd9)'
-            : '1px solid var(--dsw-alias-border, #d5d9e0)',
+            ? '2px solid var(--dsw-alias-brand-primary)'
+            : '1px solid var(--dsw-alias-border-l1)',
           background: active
-            ? 'var(--dsw-alias-accent-weak, #eaf1ff)'
-            : 'var(--dsw-alias-surface, #ffffff)',
-          color: 'var(--dsw-alias-text, #1d2129)',
+            ? 'var(--dsw-alias-bg-layer-2)'
+            : 'var(--dsw-alias-bg-layer-1)',
+          color: 'var(--dsw-alias-label-primary)',
         },
       },
         h('span', { 'aria-hidden': true }, emoji),
@@ -618,12 +700,12 @@ window.__ModuleLoader__.load({
         style: {
           display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
           margin: '6px 2px 0', padding: '8px 10px', borderRadius: 12, fontSize: 13,
-          background: 'var(--dsw-alias-surface-weak, #f5f7fa)',
-          border: '1px solid var(--dsw-alias-border, #e3e6ea)',
+          background: 'var(--dsw-alias-bg-layer-2)',
+          border: '1px solid var(--dsw-alias-border-l1)',
         },
       },
         h('span', { style: { fontWeight: 700 } }, '📁 ' + T.cardTitle),
-        failed ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-danger, #d4380d)' } }, T.failed) : null,
+        failed ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' } }, T.failed) : null,
         h('div', {
           role: 'radiogroup', 'aria-label': T.cardTitle,
           style: { display: 'flex', gap: 8, marginLeft: 'auto' },
@@ -637,8 +719,8 @@ window.__ModuleLoader__.load({
           onChange: (e) => saveSound(e.target.value),
           style: {
             marginLeft: 4, padding: '4px 6px', borderRadius: 8, font: 'inherit', fontSize: 12,
-            border: '1px solid var(--dsw-alias-border, #e6e1e0)',
-            background: 'var(--dsw-alias-surface, #fff)', color: 'inherit',
+            border: '1px solid var(--dsw-alias-border-l1)',
+            background: 'var(--dsw-alias-bg-layer-1)', color: 'inherit',
           },
         },
           [['off', '🔇 ' + T.soundOff], ['ding', '🔔 ' + T.soundDing], ['dingdong', '🎐 ' + T.soundDingDong], ['chime', '✨ ' + T.soundChime], ['pop', '💧 ' + T.soundPop]]
@@ -653,24 +735,65 @@ window.__ModuleLoader__.load({
     // `naming` config through the shared `configForms` service, exactly like the
     // dock card, but laid out as a full settings page.
 
+    function DeleteFolderSetting() {
+      const prefs = usePrefs()
+      React.useEffect(() => { if (!prefs.loaded) refreshPrefs() }, [prefs.loaded])
+      const [busy, setBusy] = React.useState(false)
+      const toggle = async () => {
+        if (busy) return
+        setBusy(true)
+        try { await saveDeleteFolder(!prefs.deleteFolderOnDelete) } finally { setBusy(false) }
+      }
+      return h('div', {
+        style: {
+          border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 14,
+          padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 12,
+          background: 'var(--dsw-alias-bg-layer-1)',
+        },
+      },
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          h('div', { style: { fontWeight: 700, fontSize: 15 } }, T.deleteTitle),
+          h('div', { style: { fontSize: 13, opacity: 0.7, lineHeight: 1.5 } }, T.deleteDesc),
+        ),
+        h('button', {
+          type: 'button', role: 'switch', 'aria-checked': prefs.deleteFolderOnDelete ? 'true' : 'false',
+          onClick: toggle, disabled: busy,
+          style: {
+            alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 10,
+            padding: '6px 12px', borderRadius: 999, border: '1px solid var(--dsw-alias-border-l1)',
+            background: prefs.deleteFolderOnDelete ? 'var(--dsw-alias-bg-layer-2)' : 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-label-primary)', cursor: busy ? 'default' : 'pointer', font: 'inherit', fontSize: 13,
+          },
+        },
+          h('span', {
+            'aria-hidden': true,
+            style: {
+              width: 34, height: 18, borderRadius: 9, position: 'relative', flex: '0 0 auto',
+              background: prefs.deleteFolderOnDelete ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-state-idle-primary)',
+              transition: 'background .15s',
+            },
+          }, h('span', {
+            style: {
+              position: 'absolute', top: 2, left: prefs.deleteFolderOnDelete ? 18 : 2,
+              width: 14, height: 14, borderRadius: '50%', background: '#fff', transition: 'left .15s',
+            },
+          })),
+          h('span', null, prefs.deleteFolderOnDelete ? '已开启' : '已关闭'),
+        ),
+      )
+    }
+
     function SettingsSection(props) {
       const ctx = props && props.ctx
       const { form, snap } = useConfigForm(ctx)
       const [saving, setSaving] = React.useState(false)
       const [failed, setFailed] = React.useState(false)
       const [saved, setSaved] = React.useState(false)
+      const [tab, setTab] = React.useState('folder')
 
-      if (!form || !snap || snap.status === 'unavailable' || snap.status === 'loading') {
-        const msg = (!form || !snap || snap.status === 'unavailable') ? T.unavailable : T.loading
-        return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 22, maxWidth: 860 } },
-          h('div', { style: { fontWeight: 700, fontSize: 20 } }, T.sectionTitle),
-          h(SoundPicker, {}),
-          h('div', { style: { fontSize: 14, opacity: 0.7 } }, msg),
-        )
-      }
-
-      const naming = namingOf(snap.value)
-      const writable = snap.writable === true
+      const ready = !!form && !!snap && snap.status !== 'unavailable' && snap.status !== 'loading'
+      const naming = namingOf(snap && snap.value)
+      const writable = !!(snap && snap.writable === true)
       const disabled = saving || !writable
 
       const choose = async (next) => {
@@ -691,15 +814,100 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const tabButton = (id, label) => h('button', {
+        key: id, type: 'button', role: 'tab', 'aria-selected': tab === id ? 'true' : 'false',
+        onClick: () => setTab(id),
+        style: {
+          padding: '7px 16px', borderRadius: 999, cursor: 'pointer', font: 'inherit', fontSize: 13,
+          fontWeight: tab === id ? 700 : 500,
+          border: tab === id ? '2px solid var(--dsw-alias-brand-primary)' : '1px solid var(--dsw-alias-border-l1)',
+          background: tab === id ? 'var(--dsw-alias-bg-layer-2)' : 'var(--dsw-alias-bg-layer-1)',
+          color: 'var(--dsw-alias-label-primary)',
+        },
+      }, label)
+
+      let body
+      if (tab === 'sound') {
+        body = h(React.Fragment, null,
+          h(SoundPicker, {}),
+          h('div', {
+            style: {
+              fontSize: 13, lineHeight: 1.7, opacity: 0.85,
+              padding: '14px 16px', borderRadius: 12,
+              background: 'var(--dsw-alias-bg-layer-2)',
+              border: '1px solid var(--dsw-alias-border-l1)',
+            },
+          },
+            h('div', { style: { fontWeight: 600 } }, T.forkTitle),
+            h('div', { style: { marginTop: 4, opacity: 0.85 } }, T.forkDesc),
+          ),
+        )
+      } else if (!ready) {
+        const msg = (!form || !snap || snap.status === 'unavailable') ? T.unavailable : T.loading
+        body = h('div', { style: { fontSize: 14, opacity: 0.7 } }, msg)
+      } else {
+        body = h(React.Fragment, null,
+          h('div', {
+            style: {
+              border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 14,
+              padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 14,
+              background: 'var(--dsw-alias-bg-layer-1)',
+            },
+          },
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+              h('div', { style: { fontWeight: 700, fontSize: 15 } }, T.panelTitle),
+              h('div', { style: { fontSize: 13, opacity: 0.7 } }, T.panelIntro),
+            ),
+            h('div', {
+              role: 'radiogroup', 'aria-label': T.panelTitle,
+              style: { display: 'flex', gap: 12, flexWrap: 'wrap' },
+            },
+              h(BigChoice, {
+                emoji: '📅', title: T.dateLabel, example: T.dateExample,
+                active: naming === 'date', disabled, onClick: () => choose('date'),
+              }),
+              h(BigChoice, {
+                emoji: '📝', title: T.titleLabel, example: T.titleExample,
+                active: naming === 'title', disabled, onClick: () => choose('title'),
+              }),
+            ),
+            !writable
+              ? h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' } }, T.readOnly)
+              : null,
+            (saving || failed || saved)
+              ? h('div', { style: { minHeight: 18 } },
+                  failed
+                    ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' } }, T.failed)
+                    : saving
+                      ? h('span', { style: { fontSize: 12, opacity: 0.7 } }, T.saving)
+                      : h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-success-primary)' } }, T.saved))
+              : null,
+          ),
+          h('div', {
+            style: {
+              fontSize: 13, lineHeight: 1.7, opacity: 0.85,
+              padding: '14px 16px', borderRadius: 12,
+              background: 'var(--dsw-alias-bg-layer-2)',
+              border: '1px solid var(--dsw-alias-border-l1)',
+            },
+          },
+            h('div', null, h('b', null, T.dateLabel + '：'), T.helpDate),
+            h('div', { style: { marginTop: 6 } }, h('b', null, T.titleLabel + '：'), T.helpTitle),
+            h('div', { style: { marginTop: 6, opacity: 0.8 } }, T.helpLimit),
+            h('div', { style: { marginTop: 10, fontWeight: 600 } }, T.current + (naming === 'title' ? T.titleLabel : T.dateLabel)),
+          ),
+          h(DeleteFolderSetting, {}),
+        )
+      }
+
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 22, maxWidth: 860 } },
-        // Page header
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 14 } },
           h('div', {
             'aria-hidden': true,
             style: {
               width: 48, height: 48, borderRadius: 12, flex: '0 0 auto',
               display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 26,
-              background: 'var(--dsw-alias-accent-weak, #eaf1ff)',
+              background: 'var(--dsw-alias-bg-layer-2)',
             },
           }, '📁'),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
@@ -707,75 +915,11 @@ window.__ModuleLoader__.load({
             h('div', { style: { fontSize: 13, opacity: 0.7, lineHeight: 1.5 } }, T.sectionDesc),
           ),
         ),
-
-        // 完成提示音（放在最前面，方便找）
-        h(SoundPicker, {}),
-
-        // The one setting card
-        h('div', {
-          style: {
-            border: '1px solid var(--dsw-alias-border, #e3e6ea)', borderRadius: 14,
-            padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 14,
-            background: 'var(--dsw-alias-surface, #ffffff)',
-          },
-        },
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-            h('div', { style: { fontWeight: 700, fontSize: 15 } }, T.panelTitle),
-            h('div', { style: { fontSize: 13, opacity: 0.7 } }, T.panelIntro),
-          ),
-          h('div', {
-            role: 'radiogroup', 'aria-label': T.panelTitle,
-            style: { display: 'flex', gap: 12, flexWrap: 'wrap' },
-          },
-            h(BigChoice, {
-              emoji: '📅', title: T.dateLabel, example: T.dateExample,
-              active: naming === 'date', disabled, onClick: () => choose('date'),
-            }),
-            h(BigChoice, {
-              emoji: '📝', title: T.titleLabel, example: T.titleExample,
-              active: naming === 'title', disabled, onClick: () => choose('title'),
-            }),
-          ),
-          !writable
-            ? h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-danger, #d4380d)' } }, T.readOnly)
-            : null,
-          (saving || failed || saved)
-            ? h('div', { style: { minHeight: 18 } },
-                failed
-                  ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-danger, #d4380d)' } }, T.failed)
-                  : saving
-                    ? h('span', { style: { fontSize: 12, opacity: 0.7 } }, T.saving)
-                    : h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-positive, #237804)' } }, T.saved))
-            : null,
+        h('div', { role: 'tablist', 'aria-label': T.sectionTitle, style: { display: 'flex', gap: 8 } },
+          tabButton('folder', T.tabFolder),
+          tabButton('sound', T.tabSound),
         ),
-
-        // Explain the two modes, and the current effective value.
-        h('div', {
-          style: {
-            fontSize: 13, lineHeight: 1.7, opacity: 0.85,
-            padding: '14px 16px', borderRadius: 12,
-            background: 'var(--dsw-alias-surface-weak, #f5f7fa)',
-            border: '1px solid var(--dsw-alias-border, #e3e6ea)',
-          },
-        },
-          h('div', null, h('b', null, T.dateLabel + '：'), T.helpDate),
-          h('div', { style: { marginTop: 6 } }, h('b', null, T.titleLabel + '：'), T.helpTitle),
-          h('div', { style: { marginTop: 6, opacity: 0.8 } }, T.helpLimit),
-          h('div', { style: { marginTop: 10, fontWeight: 600 } }, T.current + (naming === 'title' ? T.titleLabel : T.dateLabel)),
-        ),
-
-        // 分叉会话折叠说明
-        h('div', {
-          style: {
-            fontSize: 13, lineHeight: 1.7, opacity: 0.85,
-            padding: '14px 16px', borderRadius: 12,
-            background: 'var(--dsw-alias-surface-weak, #f5f7fa)',
-            border: '1px solid var(--dsw-alias-border, #e3e6ea)',
-          },
-        },
-          h('div', { style: { fontWeight: 600 } }, T.forkTitle),
-          h('div', { style: { marginTop: 4, opacity: 0.85 } }, T.forkDesc),
-        ),
+        body,
       )
     }
 

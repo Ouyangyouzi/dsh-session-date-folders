@@ -120,3 +120,11 @@ files after the change; folders created earlier keep their names.
 - 在「设置 → 会话文件夹」页底部有【会话完成提示音】选择：关闭 / 叮 / 叮咚 / 悦耳 / 水滴，并带「试听」按钮。
 - 提示音用 WebAudio 实时合成，不需要额外音频文件；设置保存在 DSH_HOME/storage/session-date-folders-prefs.json。
 - 如果浏览器自动播放策略拦截，先在设置页点一次「试听」即可解锁发声。
+
+## 设置页改版（v1.10.0）
+
+- 设置导航改名为「会话文件夹设置」，页内分两个子选项：「文件夹」与「会话通知音」。
+- 「会话通知音」：选择提示音（关闭/叮/叮咚/悦耳/水滴）、音量滑块（0-100%）、试听。提示音改为 HTMLAudio 内联 WAV 播放，并在首次点击时解锁自动播放。
+- 「文件夹」：命名方式 + 「删除会话时同时删除文件夹」开关（默认关闭）。开启后当会话被删除（api-session/removed 且会话日志目录已消失）时，同时删除该会话的文件夹。
+- 设置页、对话框、按钮改用 DSH 暗色/亮色主题 token（--dsw-alias-bg-layer-1/2、--dsw-alias-border-l1、--dsw-alias-label-primary 等），适配暗色界面。
+- 设置命名空间同时兼容 session-date-folders 与 include:session-date-folders。
