@@ -1587,6 +1587,61 @@ window.__ModuleLoader__.load({
               cssParts.push('[data-row-key="session:' + c + '"]{padding-inline-start:calc(var(--dsh-sidebar-row-padding,8px) + 18px) !important;}')
             }
           }
+          // ���� �� CSS order �ѷֲ��ӻỰ�ŵ����Ự���·������ᶯ React ������ DOM �ڵ㣩����
+          ;(function applyOrder() {
+            try {
+              const rowsInDoc = Array.from(document.querySelectorAll('[data-row-key^="session:"]'))
+              if (rowsInDoc.length === 0) return
+              const byId = new Map()
+              for (const r of rowsInDoc) byId.set((r.getAttribute('data-row-key') || '').slice('session:'.length), r)
+              // ��ԭʼ˳���в���ֲ����У����ص�Ҳ�𣩣��ٰ����ǲ嵽�������Ự֮�󣨵ݹ飩��
+              const isDescendant = new Map()
+              const markDesc = (pid, root) => {
+                for (const cid of (links[pid] || [])) {
+                  if (isDescendant.has(cid)) continue
+                  isDescendant.set(cid, root)
+                  markDesc(cid, root)
+                }
+              }
+              for (const pid of Object.keys(links)) if (byId.has(pid)) markDesc(pid, pid)
+              const containerOf = new Map()
+              for (const r of rowsInDoc) {
+                const parent = r.parentElement
+                if (!parent || !parent.children) continue
+                if (!containerOf.has(parent)) containerOf.set(parent, [])
+                containerOf.get(parent).push(r)
+              }
+              for (const [container, rows] of containerOf) {
+                // ȥ�����ڷֲ������У��������ǵ� DOM �ڵ��ݴ棩
+                const rootsInContainer = rows.filter((r) => !isDescendant.has((r.getAttribute('data-row-key') || '').slice('session:'.length)))
+                const buildSequence = (rootRows) => {
+                  const seq = []
+                  for (const r of rootRows) {
+                    seq.push(r)
+                    const id = (r.getAttribute('data-row-key') || '').slice('session:'.length)
+                    const walk = (pid) => {
+                      for (const cid of (links[pid] || [])) {
+                        const child = byId.get(cid)
+                        if (child && child.parentElement === container) { seq.push(child); walk(cid) }
+                      }
+                    }
+                    walk(id)
+                  }
+                  return seq
+                }
+                const sequence = buildSequence(rootsInContainer)
+                const nonSession = Array.from(container.children).filter((ch) => !(ch.getAttribute && ch.getAttribute('data-row-key') && ch.getAttribute('data-row-key').startsWith('session:')))
+                // �� CSS grid + order ��ʵ���Ӿ�˳�򣨲��ƶ��ڵ㣩
+                if (sequence.length > 0) {
+                  container.style.display = 'grid'
+                  container.style.gridAutoFlow = 'row'
+                  for (const ch of nonSession) ch.style.order = '-1'
+                  sequence.forEach((r, idx) => { r.style.order = String(idx) })
+                }
+              }
+            } catch (e) { /* ignore */ }
+          })()
+
           cssParts.push(
             '[data-sdf-fork-ui="toggle"] svg { display: block; transition: transform .15s; transform: rotate(0deg); }',
             '[data-sdf-fork-ui="toggle"][data-collapsed="1"] svg { transform: rotate(-90deg); }',
