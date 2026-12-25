@@ -162,7 +162,10 @@ window.__ModuleLoader__.load({
     function installRunningPoller() {
       if (runningPollerStarted) return
       runningPollerStarted = true
+      let pollTick = 0
       const pollRunning = async () => {
+        pollTick += 1
+        if (pollTick % 5 === 0) { try { refreshPrefs() } catch (e) { /* ignore */ } }
         try {
           const data = await postApi({ op: 'running-get' })
           if (!data || !Array.isArray(data.running)) return
@@ -1313,6 +1316,49 @@ window.__ModuleLoader__.load({
       }, h('path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }), h('path', { d: 'M3 3v5h5' })))
     }
 
+    let lastPrefsRefreshAt = 0
+    function refreshPrefsThrottled() {
+      const now = Date.now()
+      if (now - lastPrefsRefreshAt < 1500) return
+      lastPrefsRefreshAt = now
+      refreshPrefs()
+    }
+
+    // 行内「打开会话文件夹」按钮：只有确实存在会话文件夹的会话才渲染。
+    function FolderRowAction(props) {
+      const prefs = usePrefs()
+      const sessionId = props && props.sessionId
+      const folder = sessionId && prefs.folders ? prefs.folders[sessionId] : null
+      React.useEffect(() => { try { refreshPrefsThrottled() } catch (e) { /* ignore */ } }, [sessionId])
+      if (!sessionId || !folder) return null
+      const onClick = async (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        try { await postApi({ op: 'open', sessionId }) }
+        catch (err) {
+          try { if (typeof window.alert === 'function') window.alert(T.menuOpenFail + '：' + ((err && err.message) || err)) } catch (e2) { /* ignore */ }
+        }
+      }
+      return h('button', {
+        type: 'button',
+        title: T.menuOpenFolder,
+        'aria-label': T.menuOpenFolder,
+        onClick,
+        onMouseEnter: (e) => { try { e.currentTarget.style.background = 'var(--dsw-alias-bg-overlay)' } catch (err) { /* ignore */ } },
+        onMouseLeave: (e) => { try { e.currentTarget.style.background = 'transparent' } catch (err) { /* ignore */ } },
+        style: {
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          width: 28, height: 28, padding: 6, border: 'none', borderRadius: 8,
+          background: 'transparent', color: 'inherit', cursor: 'pointer', flex: '0 0 auto',
+        },
+      }, h('svg', {
+        width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
+      },
+        h('path', { d: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z' }),
+      ))
+    }
+
     // "分叉会话" action on user messages: fork including that message, open child.
     function ForkHereAction(props) {
       const hookSessionId = props && typeof props.useSession === 'function' ? props.useSession((s) => (s ? s.sessionId : undefined)) : undefined
@@ -1798,6 +1844,11 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register({
           name: 'conversation.chat.user-actions', id: 'session-date-folders-fork-user', order: 31,
         }, (props) => h(ForkHereAction, props)))
+
+        // 4.4) 会话行操作：有会话文件夹的会话在行尾显示「打开会话文件夹」按钮。
+        ctx.slots.inject('sidebar.workspaces.session.row.action', () => ctx.slots.register({
+          name: 'sidebar.workspaces.session.row.action', id: 'session-date-folders-open-folder', order: 90,
+        }, (props) => h(FolderRowAction, props)))
 
         // 4) 会话右键菜单：一级「打开会话文件夹」+ 一级「重命名文件夹 ›」二级菜单
         //    （用会话标题命名 / 自定义命名… / 取消标题命名）。
