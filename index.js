@@ -53,7 +53,7 @@ const z = loadSchemastery()
 
 // ── 偏好（完成提示音 + 分叉会话折叠关系）────────────────────────────────────
 // 存在 DSH_HOME/storage 下，跨端口/重启保留（localStorage 会随端口变化）。
-const SOUND_VALUES = ['off', 'ding', 'dingdong', 'chime', 'pop']
+const SOUND_VALUES = ['off', 'ding', 'dingdong', 'chime', 'pop', 'opencode', 'bell', 'marimba', 'bubble', 'success', 'soft']
 
 function prefsPath() {
   const home = process.env.DSH_HOME || join(process.env.USERPROFILE || process.cwd(), '.dsh')

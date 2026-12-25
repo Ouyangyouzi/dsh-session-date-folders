@@ -63,6 +63,12 @@ window.__ModuleLoader__.load({
       soundChime: '悦耳',
       soundPop: '水滴',
       soundTest: '试听',
+      soundOpenCode: 'OpenCode 风格',
+      soundBell: '铃音',
+      soundMarimba: '木琴',
+      soundBubble: '气泡',
+      soundSuccess: '完成',
+      soundSoft: '轻柔',
       forkTitle: '分叉会话折叠',
       forkDesc: '在会话上点「分叉会话」后，分叉出来的会话会折叠在原会话下面（标记 fork），可以展开/收起。新分叉默认收起。',
       forkExpand: '展开分叉会话',
@@ -70,6 +76,20 @@ window.__ModuleLoader__.load({
       forkMenuExpand: '展开分叉会话',
       forkMenuCollapse: '折叠分叉会话',
     }
+
+    const SOUND_OPTIONS = [
+      ['off', '🔇', 'soundOff'],
+      ['opencode', '🧑‍💻', 'soundOpenCode'],
+      ['ding', '🔔', 'soundDing'],
+      ['dingdong', '🎐', 'soundDingDong'],
+      ['chime', '✨', 'soundChime'],
+      ['bell', '🔔', 'soundBell'],
+      ['marimba', '🪵', 'soundMarimba'],
+      ['bubble', '🫧', 'soundBubble'],
+      ['success', '🎉', 'soundSuccess'],
+      ['soft', '🌙', 'soundSoft'],
+      ['pop', '💧', 'soundPop'],
+    ]
 
     // ── Tiny shared store for the rename dialog (module-scoped) ────────────
     function createStore(initial) {
@@ -149,6 +169,29 @@ window.__ModuleLoader__.load({
       dingdong: [[784, 0, 0.25], [587, 0.18, 0.45]],
       chime: [[523.25, 0, 0.35], [659.25, 0.12, 0.35], [783.99, 0.24, 0.6]],
       pop: [[600, 0, 0.15], [900, 0.06, 0.2]],
+      opencode: [
+        [659.25, 0, 0.16, { gain: 0.5, decay: 7, harmonics: [[2, 0.25], [3, 0.08]] }],
+        [987.77, 0.12, 0.5, { gain: 0.55, decay: 4.5, harmonics: [[2, 0.22], [4, 0.06]] }],
+      ],
+      bell: [[1046.5, 0, 0.6, { gain: 0.5, decay: 3.5, harmonics: [[2.01, 0.4], [3, 0.2], [4.2, 0.1], [5.4, 0.05]] }]],
+      marimba: [
+        [392, 0, 0.35, { gain: 0.55, decay: 8, harmonics: [[4, 0.3], [9, 0.1]] }],
+        [523.25, 0.12, 0.4, { gain: 0.5, decay: 7, harmonics: [[4, 0.25]] }],
+      ],
+      bubble: [
+        [600, 0, 0.09, { gain: 0.5, decay: 10 }],
+        [800, 0.07, 0.09, { gain: 0.5, decay: 10 }],
+        [1150, 0.14, 0.18, { gain: 0.45, decay: 8 }],
+      ],
+      success: [
+        [523.25, 0, 0.22, { gain: 0.45, decay: 6 }],
+        [659.25, 0.1, 0.22, { gain: 0.45, decay: 6 }],
+        [783.99, 0.2, 0.5, { gain: 0.5, decay: 4.5, harmonics: [[2, 0.15]] }],
+      ],
+      soft: [
+        [440, 0, 0.3, { gain: 0.35, decay: 5 }],
+        [554.37, 0.18, 0.4, { gain: 0.35, decay: 5 }],
+      ],
     }
     const soundUrlCache = {}
     function makeToneWav(segments) {
@@ -156,13 +199,22 @@ window.__ModuleLoader__.load({
       const total = (segments && segments.length ? Math.max(...segments.map((s) => s[1] + s[2])) : 0.02) + 0.05
       const len = Math.floor(total * sampleRate)
       const data = new Float32Array(len)
-      for (const [freq, start, dur] of segments) {
+      for (const seg of segments) {
+        const [freq, start, dur, opts] = seg
+        const o = opts || {}
+        const gain = o.gain ?? 0.6
+        const decay = o.decay ?? 5
+        const harmonics = o.harmonics || null
         const s0 = Math.floor(start * sampleRate)
         const n = Math.floor(dur * sampleRate)
         for (let i = 0; i < n && s0 + i < len; i++) {
           const t = i / sampleRate
-          const env = Math.min(1, i / (sampleRate * 0.008)) * Math.exp(-t * 5)
-          data[s0 + i] += Math.sin(2 * Math.PI * freq * t) * env * 0.6
+          const env = Math.min(1, i / (sampleRate * 0.008)) * Math.exp(-t * decay)
+          let sample = Math.sin(2 * Math.PI * freq * t)
+          if (harmonics) {
+            for (const [ratio, amp] of harmonics) sample += Math.sin(2 * Math.PI * freq * ratio * t) * amp
+          }
+          data[s0 + i] += sample * env * gain
         }
       }
       const buf = new ArrayBuffer(44 + len * 2)
@@ -326,13 +378,7 @@ window.__ModuleLoader__.load({
           playSound(snd === 'off' ? 'ding' : snd)
         }, 180)
       }
-      const options = [
-        ['off', '🔇', T.soundOff],
-        ['ding', '🔔', T.soundDing],
-        ['dingdong', '🎐', T.soundDingDong],
-        ['chime', '✨', T.soundChime],
-        ['pop', '💧', T.soundPop],
-      ]
+      const options = SOUND_OPTIONS.map(([val, emoji, key]) => [val, emoji, T[key]])
       const choose = async (val) => {
         if (saving) return
         setSaving(true)
@@ -723,8 +769,7 @@ window.__ModuleLoader__.load({
             background: 'var(--dsw-alias-bg-layer-1)', color: 'inherit',
           },
         },
-          [['off', '🔇 ' + T.soundOff], ['ding', '🔔 ' + T.soundDing], ['dingdong', '🎐 ' + T.soundDingDong], ['chime', '✨ ' + T.soundChime], ['pop', '💧 ' + T.soundPop]]
-            .map(([v, lab]) => h('option', { key: v, value: v }, lab))),
+          SOUND_OPTIONS.map(([v, emoji, key]) => h('option', { key: v, value: v }, emoji + ' ' + T[key]))),
         )
     }
 

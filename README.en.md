@@ -24,7 +24,7 @@ collect the files the session generates into that folder.
   The date always stays after the name.
 - **Open folder (top-level)** — right-click a session → **Open session folder** to open that session's folder in the OS file manager.
 - **Forked-session folding** — after forking a session, the fork child folds under its source (marked `fork N`, toggle with ▸/▾ or the context menu; new forks start collapsed).
-- **Session notification sound** — plays a sound when any session finishes a reply (default: Chime). In Settings → Session folder settings → Session notification sound choose the sound (Off / Ding / Ding-dong / Chime / Pop), adjust the volume and preview; also available on the plugin page and in the dropdown under the composer.
+- **Session notification sound** — plays a sound when any session finishes a reply (default: Chime). In Settings → Session folder settings → Session notification sound choose the sound (Off / OpenCode style / Ding / Ding-dong / Chime / Bell / Marimba / Bubble / Success / Soft / Pop), adjust the volume and preview; also available on the plugin page and in the dropdown under the composer.
 - **Delete folder with session** — toggle in Settings → Session folder settings → Folder (off by default): when a session is deleted (moved to trash), also delete its folder on disk.
 
 ## Naming
