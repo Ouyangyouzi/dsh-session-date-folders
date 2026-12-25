@@ -1296,7 +1296,7 @@ window.__ModuleLoader__.load({
         wrap.style.cssText = 'display:inline-flex;align-items:center;margin-left:4px;flex:0 0 auto;'
         const btn = document.createElement('button')
         btn.type = 'button'
-        btn.style.cssText = 'width:26px;height:26px;padding:0;border:none;border-radius:50%;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;transition:background .15s;'
+        btn.style.cssText = 'width:26px;height:26px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;transition:background .15s;'
         const svg = document.createElementNS(SVG_NS, 'svg')
         svg.setAttribute('width', '16')
         svg.setAttribute('height', '16')
@@ -1312,7 +1312,7 @@ window.__ModuleLoader__.load({
         svg.appendChild(poly)
         btn.appendChild(svg)
         btn.addEventListener('mouseenter', () => { btn.style.background = 'var(--dsw-alias-bg-overlay)' })
-        btn.addEventListener('mouseleave', () => { btn.style.background = 'var(--dsw-alias-bg-layer-2)' })
+        btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent' })
         wrap.appendChild(btn)
         return wrap
       }
