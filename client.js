@@ -999,15 +999,52 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // Direct DOM fork folding: reorder child rows under their parent, show a
-    // "fork N" badge + toggle, and hide collapsed descendants via injected CSS.
+    // Direct DOM fork folding: nest child rows under their parent, show a
+    // round chevron toggle on the parent and a "fork" chip on children.
     function installForkDom() {
       if (typeof document === 'undefined') return
       let scheduled = false
       let observer = null
+      let lastCss = ''
       const observe = () => {
         try { observer.observe(document.body, { childList: true, subtree: true }) } catch (e) { /* ignore */ }
       }
+
+      function makeToggle() {
+        const wrap = document.createElement('span')
+        wrap.setAttribute('data-sdf-fork-ui', 'toggle')
+        wrap.style.cssText = 'display:inline-flex;align-items:center;margin-left:4px;flex:0 0 auto;'
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.style.cssText = 'width:26px;height:26px;padding:0;border:none;border-radius:50%;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;transition:background .15s;'
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+        svg.setAttribute('width', '16')
+        svg.setAttribute('height', '16')
+        svg.setAttribute('viewBox', '0 0 24 24')
+        svg.setAttribute('fill', 'none')
+        svg.setAttribute('stroke', 'currentColor')
+        svg.setAttribute('stroke-width', '2.4')
+        svg.setAttribute('stroke-linecap', 'round')
+        svg.setAttribute('stroke-linejoin', 'round')
+        svg.style.cssText = 'display:block;transition:transform .15s;'
+        const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline')
+        poly.setAttribute('points', '6 9 12 15 18 9')
+        svg.appendChild(poly)
+        btn.appendChild(svg)
+        btn.addEventListener('mouseenter', () => { btn.style.background = 'var(--dsw-alias-bg-overlay)' })
+        btn.addEventListener('mouseleave', () => { btn.style.background = 'var(--dsw-alias-bg-layer-2)' })
+        wrap.appendChild(btn)
+        return wrap
+      }
+
+      function makeChip() {
+        const chip = document.createElement('span')
+        chip.setAttribute('data-sdf-fork-ui', 'chip')
+        chip.textContent = 'fork'
+        chip.style.cssText = 'font-size:10px;line-height:16px;opacity:0.65;padding:0 5px;margin-left:6px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);white-space:nowrap;flex:0 0 auto;'
+        return chip
+      }
+
       const applyNow = () => {
         scheduled = false
         try {
@@ -1015,6 +1052,7 @@ window.__ModuleLoader__.load({
           const prefs = prefsStore.get()
           const links = prefs.links || {}
           const collapsed = prefs.collapsed || {}
+
           const hidden = []
           const seen = new Set()
           const walkHide = (id) => {
@@ -1024,58 +1062,63 @@ window.__ModuleLoader__.load({
           }
           for (const pid of Object.keys(links)) if (collapsed[pid]) walkHide(pid)
           const rules = []
-          for (const id of hidden) rules.push(`[data-row-key="session:${id}"]{display:none !important;}`)
+          for (const id of hidden) rules.push('[data-row-key="session:' + id + '"]{display:none !important;}')
           for (const pid of Object.keys(links)) {
             for (const c of (links[pid] || [])) {
-              rules.push(`[data-row-key="session:${c}"]{padding-inline-start:calc(var(--dsh-sidebar-row-padding,8px) + 18px) !important;}`)
+              rules.push('[data-row-key="session:' + c + '"]{padding-inline-start:calc(var(--dsh-sidebar-row-padding,8px) + 18px) !important;}')
             }
           }
+          const css = rules.join('\n')
           let styleEl = document.querySelector('style[data-plugin-css="session-date-folders-effects"]')
           if (!styleEl) {
             styleEl = document.createElement('style')
             styleEl.setAttribute('data-plugin-css', 'session-date-folders-effects')
             ;(document.head || document.documentElement).appendChild(styleEl)
           }
-          styleEl.textContent = rules.join('\n')
+          if (lastCss !== css) { styleEl.textContent = css; lastCss = css }
 
-          document.querySelectorAll('[data-sdf-fork-ui]').forEach((n) => n.remove())
           const rowOf = (id) => {
-            const rows = document.querySelectorAll(`[data-row-key="session:${id}"]`)
+            const rows = document.querySelectorAll('[data-row-key="session:' + id + '"]')
             return rows.length > 0 ? rows[0] : null
           }
+          const keep = new Set()
+
           for (const pid of Object.keys(links)) {
             const parentRow = rowOf(pid)
             const kids = links[pid] || []
             if (!parentRow || kids.length === 0) continue
             const isCollapsed = !!collapsed[pid]
-            const wrap = document.createElement('span')
-            wrap.setAttribute('data-sdf-fork-ui', '1')
-            wrap.style.cssText = 'display:inline-flex;align-items:center;gap:4px;margin-left:6px;flex:0 0 auto;'
-            const btn = document.createElement('button')
-            btn.type = 'button'
-            btn.textContent = isCollapsed ? '▸' : '▾'
-            btn.title = isCollapsed ? T.forkExpand : T.forkCollapse
-            btn.style.cssText = 'width:24px;height:24px;padding:0;border:none;border-radius:6px;background:transparent;color:inherit;cursor:pointer;font-size:16px;line-height:24px;opacity:0.85;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;'
-            btn.addEventListener('mouseenter', () => { btn.style.background = 'var(--dsw-alias-bg-layer-2)' })
-            btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent' })
-            btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); toggleFork(pid, !isCollapsed) })
-            wrap.appendChild(btn)
-            parentRow.appendChild(wrap)
 
-            const addForkChip = (row) => {
-              const chip = document.createElement('span')
-              chip.setAttribute('data-sdf-fork-ui', '1')
-              chip.textContent = 'fork'
-              chip.style.cssText = 'font-size:10px;line-height:16px;opacity:0.65;padding:0 5px;margin-left:6px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);white-space:nowrap;flex:0 0 auto;'
-              row.appendChild(chip)
+            let wrap = null
+            for (const child of parentRow.children) {
+              if (child.getAttribute('data-sdf-fork-ui') === 'toggle') { wrap = child; break }
             }
+            if (!wrap) { wrap = makeToggle(); parentRow.appendChild(wrap) }
+            keep.add(wrap)
+            const btn = wrap.firstElementChild
+            const svg = btn.firstElementChild
+            btn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); toggleFork(pid, !isCollapsed) }
+            const flag = isCollapsed ? '1' : '0'
+            if (btn.dataset.collapsed !== flag || btn.dataset.count !== String(kids.length)) {
+              btn.dataset.collapsed = flag
+              btn.dataset.count = String(kids.length)
+              btn.title = isCollapsed ? T.forkExpand : T.forkCollapse
+              btn.setAttribute('aria-label', (isCollapsed ? T.forkExpand : T.forkCollapse) + ' (' + kids.length + ')')
+              svg.style.transform = isCollapsed ? 'rotate(-90deg)' : 'rotate(0deg)'
+            }
+
             const placeChildren = (parentId, prevSibling) => {
               let prev = prevSibling
               for (const cid of (links[parentId] || [])) {
                 const row = rowOf(cid)
                 if (row) {
                   if (row.previousElementSibling !== prev) prev.insertAdjacentElement('afterend', row)
-                  addForkChip(row)
+                  let chip = null
+                  for (const child of row.children) {
+                    if (child.getAttribute('data-sdf-fork-ui') === 'chip') { chip = child; break }
+                  }
+                  if (!chip) { chip = makeChip(); row.appendChild(chip) }
+                  keep.add(chip)
                   prev = row
                 }
                 prev = placeChildren(cid, prev)
@@ -1084,14 +1127,20 @@ window.__ModuleLoader__.load({
             }
             placeChildren(pid, parentRow)
           }
+
+          for (const el of document.querySelectorAll('[data-sdf-fork-ui]')) {
+            if (!keep.has(el)) el.remove()
+          }
           if (observer) observe()
-        } catch (e) { if (observer) observe() }
+        } catch (e) {
+          if (observer) observe()
+        }
       }
+
       const schedule = () => {
         if (scheduled) return
         scheduled = true
-        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(applyNow)
-        else setTimeout(applyNow, 50)
+        setTimeout(applyNow, 40)
       }
       prefsStore.subscribe(schedule)
       try {
